@@ -562,14 +562,8 @@ class MuseEngine:
                         f"账号代理请求失败 ({type(exc).__name__})；请检查代理连接或认证，未回退直连") from None
                 raise MuseGenerationError(
                     f"/api/session 网络请求失败 ({type(exc).__name__})；请检查服务器网络/代理后重试") from None
-            if proxy and r.status_code == 407:
-                raise MuseProxyError("账号代理认证失败 (HTTP 407)，请检查代理用户名和密码")
-            if r.status_code == 401:
-                raise MuseAuthError("会话认证失败 (/api/session HTTP 401)，请在官网确认登录后重新导入 cookie")
-            if r.status_code != 200:
-                hint = ("访问被拒绝，请检查服务器出口/地区/访问限制；不能据此判定 Cookie 失效"
-                        if r.status_code == 403 else "上游请求未成功，请稍后重试并检查服务器网络")
-                raise MuseGenerationError(f"/api/session HTTP {r.status_code}：{hint}")
+            from app.upstream_errors import check_status
+            check_status(r, proxy=bool(proxy))
             try:
                 sj = r.json()
             except ValueError:
@@ -605,53 +599,6 @@ class MuseEngine:
 
             _take_cookies(r)
             assigned = sj.get("status") == "assigned"
-            if not assigned:
-                # 新号 status=none、没有 vm。先租 standard 工作区，再续签一次。
-                try:
-                    headers["Cookie"] = "; ".join(
-                        f"{k}={v}" for k, v in cur_cookies.items() if v
-                    )
-                    headers["Content-Type"] = "application/json"
-                    leased = requests.post(
-                        "https://muse.ai/api/hatch/lease-vm",
-                        headers=headers,
-                        json={"vmType": "standard"},
-                        timeout=20,
-                        allow_redirects=False,
-                        **proxy_options,
-                    )
-                    if proxy and leased.status_code == 407:
-                        raise MuseProxyError("账号代理认证失败 (HTTP 407)，未完成工作区租用")
-                    if leased.status_code == 401:
-                        raise MuseAuthError("会话认证失败 (/api/hatch/lease-vm HTTP 401)，请在官网确认登录后重新导入 cookie")
-                    _take_cookies(leased)
-                    if leased.status_code == 200:
-                        headers["Cookie"] = "; ".join(
-                            f"{k}={v}" for k, v in cur_cookies.items() if v
-                        )
-                        again = requests.get(
-                            "https://muse.ai/api/session?vm_state=live",
-                            headers=headers,
-                            timeout=12,
-                            allow_redirects=False,
-                            **proxy_options,
-                        )
-                        if again.status_code == 401:
-                            raise MuseAuthError("会话认证失败 (/api/session HTTP 401)，请在官网确认登录后重新导入 cookie")
-                        if again.status_code == 200:
-                            try:
-                                sj2 = again.json()
-                            except ValueError:
-                                sj2 = None
-                            if isinstance(sj2, dict):
-                                sj = sj2
-                                r = again
-                                _take_cookies(again)
-                                assigned = sj.get("status") == "assigned"
-                except (MuseAuthError, MuseProxyError):
-                    raise
-                except requests.RequestException:
-                    pass
             if not assigned and require_assigned:
                 raise MuseGenerationError(
                     "/api/session HTTP 200 未返回 assigned 会话；请在官网检查账号/工作区状态"
@@ -663,7 +610,7 @@ class MuseEngine:
             vm_state = sj.get("vm_state")
             wake_ok = False
             wake_requested = False
-            if wake_vm and assigned and vm_id and vm_state != "DISABLED":
+            if wake_vm and assigned and vm_id and vm_state not in ("DISABLED", "RUNNING"):
                 try:
                     headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cur_cookies.items() if v)
                     rw = requests.post("https://muse.ai/api/hatch/vm/wake", headers=headers, json={
@@ -671,21 +618,19 @@ class MuseEngine:
                         "retry_count": 0,
                         "connect_attempt_id": str(uuid.uuid4()),
                     }, timeout=8, allow_redirects=False, **proxy_options)
-                    if proxy and rw.status_code == 407:
-                        raise MuseProxyError("账号代理认证失败 (HTTP 407)，未完成 VM 唤醒")
+                    check_status(rw, proxy=bool(proxy))
                     wake_requested = rw.status_code == 200
                     if wake_requested:
                         # HTTP 200 acknowledges the request; only session state confirms the VM woke.
                         verify = requests.get("https://muse.ai/api/session", headers=headers,
                                               timeout=12, allow_redirects=False, **proxy_options)
-                        if proxy and verify.status_code == 407:
-                            raise MuseProxyError("账号代理认证失败 (HTTP 407)，未完成 VM 状态确认")
+                        check_status(verify, proxy=bool(proxy))
                         if verify.status_code == 200:
                             verified_session = verify.json()
                             if isinstance(verified_session, dict) and verified_session.get("status") == "assigned":
                                 vm_state = verified_session.get("vm_state") or vm_state
                                 wake_ok = vm_state == "RUNNING"
-                except MuseProxyError:
+                except (MuseProxyError, MuseGenerationError):
                     raise
                 except requests.RequestException as exc:
                     if proxy:

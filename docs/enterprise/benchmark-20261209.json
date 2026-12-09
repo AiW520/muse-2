@@ -1,0 +1,99 @@
+{
+  "scope": "Local ASGI load generator + gateway + HTTP mock in one process. Not Muse capacity.",
+  "limitations": "Burst test, not steady state or network ingress capacity; RSS/CPU include mock and clients. Queue time measured from submit to work start.",
+  "results": [
+    {
+      "clients": 100,
+      "execution_capacity": 16,
+      "mock_accounts": 16,
+      "mock_delay_ms": 50.0,
+      "elapsed_sec": 0.983,
+      "throughput_requests_sec": 101.77,
+      "status_counts": {
+        "200": 100
+      },
+      "error_rate": 0.0,
+      "latency_ms": {
+        "p50": 604.25,
+        "p95": 926.8,
+        "p99": 948.07
+      },
+      "queue_wait_ms": {
+        "p50": 266.84,
+        "p95": 615.04,
+        "p99": 617.09
+      },
+      "peak_active_accounts": 10,
+      "peak_threads": 117,
+      "process_peak_rss_mib": 112.0,
+      "cpu_seconds": 0.735,
+      "cpu_average_one_core_percent": 74.8,
+      "database": "postgresql",
+      "coordination": "redis"
+    },
+    {
+      "clients": 500,
+      "execution_capacity": 16,
+      "mock_accounts": 16,
+      "mock_delay_ms": 50.0,
+      "elapsed_sec": 4.879,
+      "throughput_requests_sec": 102.49,
+      "status_counts": {
+        "200": 500
+      },
+      "error_rate": 0.0,
+      "latency_ms": {
+        "p50": 2724.84,
+        "p95": 4640.93,
+        "p99": 4748.64
+      },
+      "queue_wait_ms": {
+        "p50": 2046.84,
+        "p95": 3637.27,
+        "p99": 3806.33
+      },
+      "peak_active_accounts": 10,
+      "peak_threads": 118,
+      "process_peak_rss_mib": 125.59,
+      "cpu_seconds": 3.822,
+      "cpu_average_one_core_percent": 78.3,
+      "database": "postgresql",
+      "coordination": "redis"
+    },
+    {
+      "clients": 1000,
+      "execution_capacity": 16,
+      "mock_accounts": 16,
+      "mock_delay_ms": 50.0,
+      "elapsed_sec": 10.931,
+      "throughput_requests_sec": 91.48,
+      "status_counts": {
+        "200": 1000
+      },
+      "error_rate": 0.0,
+      "latency_ms": {
+        "p50": 5258.95,
+        "p95": 10096.64,
+        "p99": 10662.74
+      },
+      "queue_wait_ms": {
+        "p50": 4030.27,
+        "p95": 8058.63,
+        "p99": 8614.56
+      },
+      "peak_active_accounts": 9,
+      "peak_threads": 118,
+      "process_peak_rss_mib": 142.02,
+      "cpu_seconds": 8.204,
+      "cpu_average_one_core_percent": 75.1,
+      "database": "postgresql",
+      "coordination": "redis"
+    }
+  ],
+  "environment": {
+    "python": "3.12.16",
+    "os": "Darwin",
+    "architecture": "arm64",
+    "logical_cpus": 10
+  }
+}

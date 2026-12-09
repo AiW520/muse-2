@@ -292,8 +292,7 @@ def ensure_scheduler() -> None:
     global _sched, _assign_loop
     if _sched is None or _sched.done():
         _sched = asyncio.create_task(scheduled_loop())
-    if _assign_loop is None or _assign_loop.done():
-        _assign_loop = asyncio.create_task(_assign_forever())
+    # Never auto-lease or probe freshly imported accounts in the background.
 
 def latest_job() -> dict[str, Any] | None:
     """Most recent keepalive job row (UI progress helper)."""

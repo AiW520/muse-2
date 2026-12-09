@@ -183,6 +183,17 @@ class Response:
         return json.loads(bytes(self.body))
 
 
+class BootstrapTimeout(MuseGenerationError):
+    """Upstream HTTP timeout does not by itself prove the account proxy failed."""
+
+
+class WorkspaceNotReady(MuseGenerationError):
+    """Public, credential-free recovery result; never includes upstream payloads."""
+    def __init__(self, code, message):
+        self.code = code
+        super().__init__(message)
+
+
 class HatchProtocolClient:
     """Noise transport client. May be pooled per account; send path is lock-serialised."""
 
@@ -204,12 +215,16 @@ class HatchProtocolClient:
         self.timings: dict[str, float] = {}
         self.timing_meta: dict[str, object] = {}
         self._http_session = requests.Session()
+        self._http_session.trust_env = False
+        self.workspace: dict = {}
+        self.verification_stage = "session"
+        self.wake_requested = False
         self._send_lock: asyncio.Lock | None = None
 
     def _mark(self, name: str) -> None:
         self.timings[name] = time.perf_counter()
 
-    def _http(self, method: str, url: str, body: dict | None = None) -> dict:
+    def _http(self, method: str, url: str, body: dict | None = None, *, request_timeout: float = 30) -> dict:
         headers = {
             "Cookie": "; ".join(f"{k}={v}" for k, v in self.cookies.items() if v),
             "Accept": "application/json",
@@ -225,18 +240,16 @@ class HatchProtocolClient:
             with request_proxy_context(self.proxy) as options:
                 # Prefer Session so warm TLS to muse.ai can be reused within this client.
                 response = self._http_session.request(
-                    method, url, headers=headers, json=body, timeout=30,
+                    method, url, headers=headers, json=body, timeout=request_timeout,
                     allow_redirects=False, **options,
                 )
+        except requests.Timeout:
+            raise BootstrapTimeout("Muse HTTP request timed out") from None
         except requests.RequestException as exc:
             error = MuseProxyError if self.proxy else MuseGenerationError
             raise error(f"Muse HTTP request failed ({type(exc).__name__})") from None
-        if response.status_code == 401:
-            raise MuseAuthError("Muse session authentication failed (HTTP 401)")
-        if self.proxy and response.status_code == 407:
-            raise MuseProxyError("Account proxy authentication failed (HTTP 407)")
-        if response.status_code != 200:
-            raise MuseGenerationError(f"Muse HTTP {response.status_code} for {url.split('?')[0]}")
+        from app.upstream_errors import check_status
+        check_status(response, proxy=bool(self.proxy))
         try:
             value = response.json() if response.content else {}
         except ValueError:
@@ -245,44 +258,82 @@ class HatchProtocolClient:
             raise MuseGenerationError("Muse returned an invalid protocol bootstrap response")
         return value
 
-    async def connect(self) -> None:
-        self._mark("session_start")
-        session = self._http("GET", "https://muse.ai/api/session?vm_state=live")
-        self._mark("session")
-        vm_id = session.get("vm_id")
-        vm_state = str(session.get("vm_state") or "").upper()
-        if session.get("status") != "assigned" or not session.get("endpoint_url") or vm_state not in ("", "RUNNING"):
-            if not vm_id:
-                raise MuseGenerationError("Muse workspace is not assigned")
-            # Wake is best-effort; readiness still requires a fresh session lookup.
+    def _remember_workspace(self, session):
+        # Only bounded status tokens, never VM addresses/IDs or credentials.
+        self.workspace = {
+            key: value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,48}", value) else None
+            for key in ("status", "vm_state", "vm_type")
+            for value in [session.get(key)]
+        }
+
+    @staticmethod
+    def _check_workspace_access(session):
+        if session.get('status') != 'assigned' or not session.get('vm_id'):
+            raise WorkspaceNotReady('workspace_unassigned', '尚无已分配工作区，请在官网确认；未自动申请或购买工作区')
+        state = str(session.get('vm_state') or '').upper()
+        if state in ('DISABLED', 'DELETED', 'TERMINATED'):
+            raise WorkspaceNotReady('workspace_disabled', '上游工作区已禁用或删除，请在官网处理；未尝试唤醒')
+        if 'confidential' in str(session.get('vm_type') or '').lower():
+            raise MuseGenerationError('Unsupported confidential VM authentication')
+        cvm = session.get('cvm_eligibility') or session.get('cvmEligibility') or {}
+        state = str(cvm.get('state') or cvm.get('status') or '').upper() if isinstance(cvm, dict) else ''
+        if state and state not in ('NOT_ELIGIBLE', 'INELIGIBLE', 'NONE', 'DISABLED', 'N/A'):
+            if 'ELIGIB' in state or state in ('REQUIRED', 'ENROLLED', 'ENABLED'):
+                raise MuseGenerationError('Unsupported confidential VM eligibility')
+
+    async def _ready_workspace(self, allow_wake, *, wait_sec=60, poll_sec=2):
+        self.verification_stage = 'session'
+        self.wake_requested = False
+        self._mark('session_start')
+        session = await asyncio.to_thread(self._http, 'GET', 'https://muse.ai/api/session?vm_state=live')
+        self._mark('session')
+        self._remember_workspace(session)
+        self._check_workspace_access(session)
+        vm_id = session['vm_id']
+        def ready(value):
+            # UNKNOWN is inconclusive: a real authorized account completed Token,
+            # Noise and subscribe while both session endpoints reported UNKNOWN.
+            # This only permits the protocol probe; it never marks an account valid.
+            return str(value.get('vm_state') or '').upper() in ('RUNNING', 'UNKNOWN') and bool(value.get('endpoint_url'))
+        if ready(session):
+            return session
+        if not allow_wake:
+            raise WorkspaceNotReady('workspace_not_ready', '工作区尚未确认运行，可点击“唤醒并检测”恢复已有工作区')
+        self.verification_stage = 'wake'
+        self._mark('wake_start')
+        # One explicit wake only. HTTP 200 is an acknowledgement, not readiness.
+        await asyncio.to_thread(self._http, 'POST', 'https://muse.ai/api/hatch/vm/wake',
+                                {'vm_id': vm_id, 'retry_count': 0, 'connect_attempt_id': str(uuid.uuid4())})
+        self.wake_requested = True
+        self._mark('wake')
+        self.verification_stage = 'workspace_wait'
+        deadline = time.monotonic() + wait_sec
+        while time.monotonic() < deadline:
             try:
-                self._mark("wake_start")
-                self._http(
-                    "POST",
-                    "https://muse.ai/api/hatch/vm/wake",
-                    {
-                        "vm_id": vm_id,
-                        "retry_count": 0,
-                        "connect_attempt_id": str(uuid.uuid4()),
-                    },
-                )
-                self._mark("wake")
-            except MuseGenerationError:
-                pass
-            session = self._http("GET", "https://muse.ai/api/session?vm_state=live")
-            self._mark("session")
-            vm_id = session.get("vm_id")
-            vm_state = str(session.get("vm_state") or "").upper()
-        if session.get("status") != "assigned":
-            raise MuseGenerationError("Muse workspace is not assigned")
-        endpoint = session.get("endpoint_url")
-        if not vm_id or not endpoint:
-            raise MuseGenerationError("Muse session lacks VM connection information")
-        if vm_state and vm_state != "RUNNING":
-            raise MuseGenerationError(f"Muse VM is not RUNNING (state={vm_state})")
+                # Keep a useful transport timeout near the polling deadline.
+                # A final in-flight request may take up to its transport timeout.
+                session = await asyncio.to_thread(self._http, 'GET', 'https://muse.ai/api/session?vm_state=live',
+                                                 request_timeout=10)
+            except BootstrapTimeout:
+                if time.monotonic() >= deadline:
+                    break
+                raise
+            self._remember_workspace(session)
+            self._check_workspace_access(session)
+            if session['vm_id'] != vm_id:
+                raise WorkspaceNotReady('workspace_changed', '上游工作区在检测期间发生变化，请重新检测；未操作新工作区')
+            if ready(session):
+                return session
+            await asyncio.sleep(max(0, min(poll_sec, deadline - time.monotonic())))
+        raise WorkspaceNotReady('workspace_wait_timeout', '唤醒请求已提交，但等待 60 秒仍未确认工作区就绪，请在官网检查工作区状态')
+
+    async def connect(self, *, allow_wake: bool = True) -> None:
+        session = await self._ready_workspace(allow_wake)
+        vm_id, endpoint = session['vm_id'], session['endpoint_url']
+        self.verification_stage = 'token'
         vm_type = str(session.get("vm_type") or "").lower()
         self._mark("token_start")
-        token = self._http(
+        token = await asyncio.to_thread(self._http,
             "POST", "https://muse.ai/api/hatch/token",
             {"vmAddress": endpoint, **({"vmName": session["vm_name"]} if session.get("vm_name") else {})},
         )
@@ -316,6 +367,7 @@ class HatchProtocolClient:
         }
         if notary:
             query["notary_token"] = notary
+        self.verification_stage = "noise"
         url = "wss://hatch.metaaivm.com/v1/noise?" + urlencode(query)
         try:
             if self.proxy:

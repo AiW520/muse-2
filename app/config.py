@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import os
 from pathlib import Path
 
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT_DIR / "data"
+DATA_DIR = Path(os.environ.get('MUSE_DATA_DIR', str(ROOT_DIR / 'data'))).expanduser().resolve()
 STATIC_DIR = ROOT_DIR / "static"
 
 
@@ -27,6 +28,15 @@ class Settings(BaseSettings):
     tz: str = "Asia/Shanghai"
 
     database_url: str = "sqlite:///./data/muse-proxy.db"
+    database_pool_size: int = Field(default=16, ge=2, le=100)
+    redis_url: str = ''
+    redis_namespace: str = 'muse'
+    redis_lease_ttl_sec: int = Field(default=30, ge=6, le=300)
+    shutdown_wait_sec: int = Field(default=30, ge=0, le=600)
+    per_key_concurrency: int = Field(default=8, ge=1, le=500)
+    chat_concurrency: int = Field(default=8, ge=1, le=500)
+    image_concurrency: int = Field(default=8, ge=1, le=500)
+    video_concurrency: int = Field(default=8, ge=1, le=500)
 
     admin_user: str = "admin"
     admin_password: str = "change-me"
@@ -59,7 +69,8 @@ class Settings(BaseSettings):
     connect_timeout_sec: float = 10
     request_timeout_sec: float = 600
     stream_idle_timeout_sec: float = 120
-    max_concurrency: int = 8
+    max_concurrency: int = Field(default=8, ge=1, le=500)
+    generation_queue_capacity: int = Field(default=64, ge=0, le=10000)
 
     media_auth_required: bool = True
     rewrite_media_urls: bool = True
@@ -100,7 +111,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("cdp_port", "CDP_PORT", "MUSE_PROXY_CDP_PORT"),
     )
     engine_concurrency: int = Field(
-        default=2,
+        default=2, ge=1, le=500,
         validation_alias=AliasChoices(
             "engine_concurrency", "ENGINE_CONCURRENCY", "MUSE_ENGINE_CONCURRENCY"
         ),
@@ -115,6 +126,7 @@ class Settings(BaseSettings):
         ),
     )
 
+    legacy_modules_enabled: bool = False
     signup_credentials_key: str = ""
     signup_webhook_token: str = ""
     # http (default, real muse.ai) | mock (offline QA only)
@@ -130,7 +142,7 @@ class Settings(BaseSettings):
     )
     # ---- checkout / card pool (age-verification $1 authorization) ----
     checkout_enabled: bool = Field(
-        default=True,
+        default=False,
         validation_alias=AliasChoices(
             "checkout_enabled", "CHECKOUT_ENABLED", "CARD_PAY_ENABLED"
         ),
@@ -195,7 +207,7 @@ class Settings(BaseSettings):
     )
     default_region: str = "US"
     default_into_pool: bool = True
-    queue_wait_sec: int = 25
+    queue_wait_sec: int = Field(default=25, ge=0, le=3600)
     signup_concurrency: int = 2
     signup_interval_sec: int = 30
     signup_daily_enabled: bool = False

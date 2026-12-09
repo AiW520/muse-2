@@ -14,7 +14,6 @@ from pydantic import BaseModel, Field
 
 from app.auth_admin import require_admin
 from app.pool import store as pool_store
-from app.signup import store as signup_store
 from app.signup.fingerprint import fingerprint_label_zh
 
 logger = logging.getLogger("muse-proxy.accounts")
@@ -65,7 +64,7 @@ def parse_import_lines(text: str) -> list[tuple[str, str]]:
 
 
 @router.get("")
-async def list_accounts(
+def list_accounts(
     request: Request,
     status: str = Query(default="all"),
     q: str = Query(default=""),
@@ -76,12 +75,13 @@ async def list_accounts(
     require_admin(request)
     if size is not None:
         page_size = size
-    accounts = [_enrich_fp(a) for a in pool_store.list_public(status=status, q=q)]
+    from app.account_management import public
+    accounts = pool_store.list_public(status=status, q=q)
     total = len(accounts)
     pages = max(1, (total + page_size - 1) // page_size)
     page = min(page, pages)
     offset = (page - 1) * page_size
-    items = accounts[offset : offset + page_size]
+    items = [_enrich_fp(public(a['id'])) for a in accounts[offset : offset + page_size]]
     return {
         "ok": True,
         "items": items,
@@ -146,260 +146,197 @@ async def export_accounts(
 
 
 class ImportBody(BaseModel):
-    text: str = ""
-    replace: bool = False
-    batch: str | None = None
+    text: str = Field(default='', max_length=6_600_000)
+    batch: str | None = Field(default=None, max_length=6_600_000)
+    items: list[dict] | None = Field(default=None, max_length=100)
     cookie_header: str | None = None
     cookies: dict[str, str] | None = None
-    label: str = ""
-    email: str = ""
-    name: str = ""
-    note: str = ""
+    label: str = ''
+    email: str = ''
+    name: str = ''
+    note: str = ''
+    replace: bool = False
 
 
-@router.post("/import")
+@router.post('/import')
 async def import_accounts(body: ImportBody, request: Request):
-    require_admin(request)
-    text = body.text or body.batch or ""
-    pairs = parse_import_lines(text) if text.strip() else []
-    if not pairs and (body.cookie_header or body.cookies):
-        header = body.cookie_header or pool_store.cookie_header_from_dict(body.cookies or {})
-        pairs = [(body.label or body.email or "", header)]
-    if not pairs:
-        raise HTTPException(
-            status_code=400, detail={"error": "empty_import", "message": "无有效 Cookie 行"}
-        )
-    logger.info("accounts import lines=%s replace=%s", len(pairs), body.replace)
-    result = pool_store.import_batch(pairs, replace=bool(body.replace))
-    # optional name/email on single import
-    if len(result.get("added") or []) == 1 and (body.email or body.name or body.note):
-        aid = (result["added"][0] or {}).get("id")
-        if aid:
-            pool_store.update(
-                str(aid),
-                email=body.email or None,
-                name=body.name or None,
-                note=body.note or None,
-            )
-    return {
-        "ok": True,
-        "added": result.get("count") or 0,
-        "duplicate": 0,
-        "total": pool_store.stats().get("total"),
-        "essential_missing": result.get("essential_missing"),
-        "warning": result.get("warning") or "",
-        "source": "local",
-    }
+    actor = require_admin(request)
+    from app.account_security import parse_import, verify_account, audit
+    from app.account_management import configure, validate_metadata, NETWORK_LOCK
+    if body.replace:
+        raise HTTPException(400, '不再支持导入时清空账号池，请使用明确的账号删除操作')
+    try:
+        rows = parse_import(body.text or body.batch or '', items=body.items,
+                            cookies=body.cookies or body.cookie_header,
+                            label=body.label or body.name, email=body.email, note=body.note)
+        for row in rows:
+            validate_metadata(row['proxy_id'], row['group_ids'], row['tags'])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    results = []
+    # Bounded batch: no unbounded task creation or upstream account registration.
+    for row in rows:
+        def save():
+            with NETWORK_LOCK:
+                item = pool_store.add_account(cookies=row['cookies'], label=row['label'], email=row['email'], note=row['note'])
+                configure([item['id']], proxy_id=row['proxy_id'], change_proxy=row['proxy_id'] is not None, group_ids=row['group_ids'], tags=row['tags'])
+                return item
+        try:
+            item = await asyncio.to_thread(save)
+        except pool_store.DuplicateAccount as exc:
+            results.append({'id': exc.account_id, 'duplicate': True, 'state': 'duplicate'})
+            continue
+        result = await asyncio.to_thread(verify_account, item['id'])
+        results.append({'id': item['id'], 'duplicate': False, **result})
+        audit(actor, 'account.import', item['id'], state=result['state'])
+    added = sum(not x['duplicate'] for x in results)
+    verified = sum(x.get('ok', False) for x in results)
+    return {'ok': True, 'added': added, 'duplicate': len(results)-added,
+            'verified': verified, 'unavailable': added-verified, 'items': results,
+            'total': pool_store.stats()['total'], 'source': 'local'}
 
 
 class BatchBody(BaseModel):
-    ids: list[str] = Field(default_factory=list)
-    action: Literal["enable", "disable", "delete", "check", "reset", "credits"] = "enable"
+    ids: list[str] = Field(default_factory=list, max_length=100)
+    action: Literal['enable','disable','delete','check','reset','credits'] = 'enable'
     all: bool = False
 
 
-@router.post("/batch")
+@router.post('/batch')
 async def batch_accounts(body: BatchBody, request: Request):
-    require_admin(request)
-    ids = [str(x) for x in (body.ids or []) if str(x).strip()]
+    actor = require_admin(request)
+    from app import account_management as management
+    from app.account_security import verify_account, audit
+    ids = list(dict.fromkeys(body.ids))
     if body.all and not ids:
-        ids = [str(a["id"]) for a in pool_store.list_raw() if a.get("id")]
-    if not ids:
-        return {"ok": True, "affected": 0, "valid": 0, "invalid": 0, "failed": 0}
-
-    from app.muse_engine.service import test_account_session
-
-    affected = valid = invalid = failed = 0
+        ids = [a['id'] for a in pool_store.list_raw()]
+    if len(ids) > 100:
+        raise HTTPException(400, '每次最多操作 100 个账号')
+    results = []
     for aid in ids:
         try:
-            if body.action == "enable":
-                pool_store.update(aid, enabled=True)
-                affected += 1
-            elif body.action == "disable":
-                pool_store.update(aid, enabled=False)
-                affected += 1
-            elif body.action == "delete":
-                pool_store.delete(aid)
-                affected += 1
-            elif body.action == "credits":
-                # quota panel via CDP is P3; mark checked only
-                affected += 1
-                invalid += 1
-            elif body.action in ("check", "reset"):
-                r = test_account_session(aid)
-                affected += 1
-                if r.get("ok"):
-                    valid += 1
-                else:
-                    invalid += 1
-        except Exception:  # noqa: BLE001
-            failed += 1
-    return {
-        "ok": True,
-        "affected": affected,
-        "valid": valid,
-        "invalid": invalid,
-        "failed": failed,
-        "action": body.action,
-    }
+            if body.action in ('enable','disable'):
+                await asyncio.to_thread(management.patch, aid, {'enabled': body.action == 'enable'})
+                result = {'ok': True}
+            elif body.action == 'delete':
+                await asyncio.to_thread(management.delete, aid)
+                result = {'ok': True}
+            elif body.action == 'credits':
+                result = await account_quota(aid, request)
+            else:
+                result = await asyncio.to_thread(verify_account, aid)
+            results.append({'id': aid, **result})
+            audit(actor, 'account.'+body.action, aid, ok=bool(result.get('ok')))
+        except Exception:
+            results.append({'id': aid, 'ok': False, 'error': '操作未完成，账号可能正在使用或不存在'})
+    valid = sum(bool(r.get('ok')) for r in results)
+    return {'ok': valid == len(results), 'affected': valid, 'valid': valid, 'invalid': len(results)-valid, 'failed': len(results)-valid, 'items': results}
 
 
-@router.get("/{aid}")
-async def get_account(aid: str, request: Request):
+@router.get('/{aid}')
+def get_account(aid: str, request: Request):
     require_admin(request)
-    item = pool_store.get_public(aid, include_secrets=True)
+    from app.account_management import public
+    item = public(aid)
     if not item:
-        raise HTTPException(status_code=404, detail={"error": "not_found"})
-    item = _enrich_fp(item)
-    item["has_cookies"] = bool(item.get("cookie_count"))
-    item["cookie"] = ""  # paste to replace; no echo
-    item["account"] = item.get("email") or item.get("account") or item.get("label")
-    # strip raw cookies from response
-    item.pop("cookies", None)
-    item.pop("cookies_exp", None)
-    item.pop("cookie_header", None)
-    return {"ok": True, "item": item}
+        raise HTTPException(404, '账号不存在')
+    return {'ok': True, 'item': _enrich_fp(item)}
 
 
 class PatchBody(BaseModel):
-    label: str | None = None
-    name: str | None = None
-    email: str | None = None
-    note: str | None = None
+    label: str | None = Field(default=None, max_length=120)
+    name: str | None = Field(default=None, max_length=120)
+    email: str | None = Field(default=None, max_length=254)
+    note: str | None = Field(default=None, max_length=2000)
     enabled: bool | None = None
-    password: str | None = None
-    cookie: str | None = None
-    cookie_header: str | None = None
-    proxy: dict[str, Any] | None = None
-    fingerprint: Any | None = None
-    fingerprint_text: str | None = None
-    fingerprint_profile: str | None = None
+    password: str | None = Field(default=None, max_length=1000)
+    cookie: str | None = Field(default=None, max_length=65536)
+    cookie_header: str | None = Field(default=None, max_length=65536)
 
 
-@router.patch("/{aid}")
+@router.patch('/{aid}')
 async def patch_account(aid: str, body: PatchBody, request: Request):
-    require_admin(request)
-    if body.fingerprint is not None or body.fingerprint_text is not None or body.fingerprint_profile is not None:
-        logger.info("accounts patch ignored fingerprint edit id=%s", aid)
-    if not pool_store.get(aid):
-        raise HTTPException(status_code=404, detail={"error": "not_found"})
-    cookie_text = (body.cookie or body.cookie_header or "").strip()
+    actor = require_admin(request)
+    from app import account_management as management
+    from app.account_security import verify_account, audit
+    fields = body.model_dump(exclude_unset=True, exclude_none=True)
+    cookie = fields.pop('cookie', None) or fields.pop('cookie_header', None)
+    if cookie:
+        fields['cookie_header'] = cookie
     try:
-        item = pool_store.update(
-            aid,
-            label=body.label,
-            email=body.email.strip() if body.email is not None else None,
-            name=body.name,
-            note=body.note,
-            enabled=body.enabled,
-            password=body.password,
-            cookie_header=cookie_text or None,
-            proxy=body.proxy,
-        )
+        await asyncio.to_thread(management.patch, aid, fields)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
-    # sync password/name to signup item if linked
-    row = pool_store.get(aid) or {}
-    sid = row.get("signup_item_id")
-    if sid and body.password is not None:
-        try:
-            signup_store.merge_secret(sid, {"muse_login_password": body.password})
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("sync signup password failed: %s", exc)
-    if sid and body.name is not None:
-        try:
-            srow = signup_store.get_item(sid)
-            if srow:
-                import json as _json
-
-                prof = {}
-                try:
-                    prof = _json.loads(srow.get("profile_json") or "{}")
-                except Exception:
-                    prof = {}
-                parts = (body.name or "").strip().split(None, 1)
-                if parts:
-                    prof["first_name"] = parts[0]
-                    prof["last_name"] = parts[1] if len(parts) > 1 else prof.get("last_name") or ""
-                prof["display_name"] = body.name
-                signup_store.update_item(
-                    sid, profile_json=_json.dumps(prof, ensure_ascii=False)
-                )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("sync signup name failed: %s", exc)
-    return {"ok": True, "item": _enrich_fp(item or {})}
+        raise HTTPException(400, str(exc)) from None
+    verification = await asyncio.to_thread(verify_account, aid) if cookie else None
+    audit(actor, 'account.update', aid, credentials_changed=bool(cookie))
+    return {'ok': True, 'item': management.public(aid), 'verification': verification}
 
 
-@router.delete("/{aid}")
+@router.delete('/{aid}')
 async def delete_one(aid: str, request: Request):
-    require_admin(request)
-    if not pool_store.delete(aid):
-        raise HTTPException(status_code=404, detail={"error": "not_found"})
-    return {"ok": True, "deleted": aid}
+    actor = require_admin(request)
+    from app.account_management import delete
+    from app.account_security import audit
+    await asyncio.to_thread(delete, aid)
+    audit(actor, 'account.delete', aid)
+    return {'ok': True, 'deleted': aid}
 
 
-@router.post("/{aid}/quota")
+@router.post('/{aid}/quota')
 async def account_quota(aid: str, request: Request):
     require_admin(request)
-    if not pool_store.get(aid):
-        raise HTTPException(status_code=404, detail={"error": "not_found"})
-    # 实时读取：走 CDP 引擎打开 Muse 设置面板解析用量
-    pub = pool_store.get_public(aid) or {}
-    cached = pub.get("quota")
+    pub = pool_store.get_public(aid)
+    if not pub:
+        raise HTTPException(404, '账号不存在')
+    from app.muse_engine.service import quota, scheduler
+    def run():
+        with scheduler.maintenance([aid]):
+            return quota(aid)
     try:
-        from app.muse_engine.service import quota as engine_quota
-
-        q = await asyncio.to_thread(engine_quota, aid)
-    except Exception as exc:  # noqa: BLE001
-        msg = str(exc)[:300] or type(exc).__name__
-        return {
-            "ok": True,
-            "id": aid,
-            "found": bool(cached),
-            "quota": cached,
-            "cached": True,
-            "error": msg,
-            "message": ("实时额度读取失败，返回缓存：" if cached else "额度读取失败：") + msg,
-        }
-    try:
-        pool_store.update(aid, quota=q, checked=True)
-    except Exception:  # noqa: BLE001
-        pass
-    return {
-        "ok": True,
-        "id": aid,
-        "found": bool(q),
-        "quota": q,
-        "cached": False,
-        "message": "" if q else "额度面板未读到有效用量",
-    }
+        result = await asyncio.to_thread(run)
+        pool_store.update(aid, quota=result)
+        return {'ok': bool(result.get('found', result)), 'found': bool(result.get('found', result)), 'quota': result, 'cached': False}
+    except Exception:
+        return {'ok': False, 'found': False, 'quota': pub.get('quota'), 'cached': True,
+                'message': '实时额度查询不可用；缓存不代表当前上游授权额度'}
 
 
-@router.post("/{aid}/check")
+@router.post('/{aid}/check')
 async def check_account(aid: str, request: Request):
-    require_admin(request)
+    actor = require_admin(request)
     if not pool_store.get(aid):
-        raise HTTPException(status_code=404, detail={"error": "not_found"})
-    from app.muse_engine.service import test_account_session
+        raise HTTPException(404, '账号不存在')
+    from app.account_security import verify_account, audit
+    result = await asyncio.to_thread(verify_account, aid)
+    audit(actor, 'account.verify', aid, state=result['state'])
+    return result
 
-    result = test_account_session(aid)
-    return {"ok": bool(result.get("ok")), **result}
+
+@router.post('/{aid}/recover')
+async def recover_account_workspace(aid: str, request: Request):
+    actor = require_admin(request)
+    if not pool_store.get(aid):
+        raise HTTPException(404, '账号不存在')
+    from app.account_security import verify_account, audit
+    result = await asyncio.to_thread(verify_account, aid, recover_workspace=True)
+    audit(actor, 'account.workspace_recover', aid, state=result['state'],
+          error_code=result.get('error_code'))
+    return result
 
 
-@router.post("/{aid}/cookies")
+@router.post('/{aid}/cookies')
 async def set_cookies(aid: str, request: Request):
-    require_admin(request)
-    if not pool_store.get(aid):
-        raise HTTPException(status_code=404, detail={"error": "not_found"})
+    actor = require_admin(request)
+    from app.account_security import validate_cookies, verify_account, audit
+    from app.account_management import patch
     body = await request.json()
     if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail={"error": "bad_body"})
-    header = body.get("cookie_header") or body.get("cookie") or ""
-    cookies = body.get("cookies") if isinstance(body.get("cookies"), dict) else None
-    if not header and not cookies:
-        raise HTTPException(status_code=400, detail={"error": "empty_cookies"})
+        raise HTTPException(400, '需要 JSON 对象')
     try:
-        pool_store.update(aid, cookie_header=header or None, cookies=cookies)
+        cookies = validate_cookies(body.get('cookies') or body.get('cookie_header') or body.get('cookie'))
+        await asyncio.to_thread(patch, aid, {'cookies': cookies})
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
-    return {"ok": True, "id": aid}
+        raise HTTPException(400, str(exc)) from None
+    result = await asyncio.to_thread(verify_account, aid)
+    audit(actor, 'account.credentials', aid, state=result['state'])
+    return {'ok': True, 'id': aid, 'verification': result}

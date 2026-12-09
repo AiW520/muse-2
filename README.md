@@ -1,8 +1,15 @@
-# Muse 协议网关
+# muse-2
+
+Muse 协议网关：已有授权账号管理、OpenAI 兼容 API 与多账号串行隔离调度。
+
+本地开发分支已加入「单账号单任务、多账号并行」统一调度，配置和部署限制见
+[多账号并行说明](docs/account-concurrency.md)。对话、图片、视频共用有界队列，当前仅支持单服务进程。
+
+数据库、Redis、容器部署和验收边界见 [部署文档](docs/enterprise/deployment.md) 与 [实现状态](docs/enterprise/implementation-status.md)。当前仍未完成多租户、Vue 后台和可恢复多 Worker 队列。
 
 一句话交给它，它还你一段对话、一张画面，或一条能打开的片子。
 
-账号不必一封封手工注册。邮箱物料进去，协议自己把号养到能用；接着用同一套 OpenAI 兼容接口说话、生图、生视频。成片不散落在日志里：任务画廊里点开，就能预览、复制链接、下载。
+核心网关使用已有合法授权账号。导入后验证 HTTP 会话、工作区和 Noise 授权，再通过 OpenAI 兼容接口对话、生图、生视频。注册、卡池和自动补号模块默认禁用。
 
 ![在管理台里打开一条刚生成的古装视频](docs/images/intro.jpg)
 
@@ -12,12 +19,12 @@
 
 | 能力 | 你会看到什么 |
 |------|----------------|
-| 协议注册 | 导入邮箱，自动取验证码、完成年龄验证、设密，号进入号池 |
+| 授权导入 | 导入用户提供的合法 Cookie/JSON，实际检测后才允许调用 |
 | 对话 | `muse-spark`，支持流式输出 |
 | 生成图片 | 文生图、图生图，`muse-image` |
 | 生成视频 | 文生视频、图生视频，`muse-video`，成片在浮层里播放 |
-| 号池 | 区分「已注册待分配」和「可用」；待分配的号会自动去租工作区 |
-| 管理台 | 总览、生图生视频、对话、生成记录、号池、卡池、补号、设置 |
+| 号池 | 授权状态、账号分组、独立代理、冷却和单账号串行调度 |
+| 管理台 | 总览、文本/图片/视频测试、任务、账号、代理、分组、API Key、设置 |
 
 对外只暴露 `/v1`。默认走纯协议引擎选号与生成；调用方带自己的 Key，网关选号、暖连接复用、回写媒体地址。Cookie 和卡号不出现在列表和日志里。
 
@@ -31,7 +38,7 @@
 | 视频 | 协议链路已实现；大规模端到端验收仍有限，请按任务实际结果为准 |
 | 代理 | 支持 `host:port:user:pass` 四段字符串（默认 http，密码可含冒号），以及原有 URL / `user:pass@host:port` / IPv6 |
 | 连接复用 | 同账号可复用已建立的 Noise 会话与订阅（暖连接），降低重复 bootstrap |
-| 并发 | **同号串行**（文本默认同号 1；图/视频始终串行）；跨号可并行，受号池与上游限额约束 |
+| 并发 | **同号串行**（对话、图片、视频共用账号占用）；跨号可并行，受统一队列、号池与上游限额约束 |
 | 计时 | 非流式 `/v1/chat/completions` 响应含 `muse_timing`（匿名 account_slot、reuse、renew/bootstrap 等，不含 prompt/密钥） |
 | 未支持 | confidential / 未处理的 CVM 资格不会静默回退 CDP；断线自动完整恢复策略仍有限，失败时按现有轮换与重试处理 |
 
@@ -199,7 +206,10 @@ curl -b cj -X POST http://127.0.0.1:8090/api/cards/import \
 | `SIGNUP_TLS_IMPERSONATE` | `chrome` | 浏览器 TLS 指纹；`off` 则退回普通 HTTP 客户端 |
 | `SIGNUP_AUTO_PASSWORD` | `true` | 激活后自动设密 |
 | `SIGNUP_MAIL_WAIT_SEC` | `90` | 等待验证码或恢复码的最长时间 |
-| `MAX_CONCURRENCY` | `8` | 对外生成并发上限 |
+| `MAX_CONCURRENCY` | `8` | 对外生成并发上限，与 `ENGINE_CONCURRENCY` 取较小值 |
+| `ENGINE_CONCURRENCY` | `2` | 对话、图片、视频共用的引擎执行上限 |
+| `GENERATION_QUEUE_CAPACITY` | `64` | 执行位置之外的排队容量，队满返回 429 |
+| `QUEUE_WAIT_SEC` | `25` | 排队及等待空闲账号的时间预算（秒） |
 | `REWRITE_MEDIA_URLS` | `true` | 把媒体地址改写到本网关 |
 | `MEDIA_AUTH_REQUIRED` | `true` | 媒体下载是否要求 Key |
 | `CONSOLE_GENERATE_ENABLED` | `true` | 是否允许管理台试调 |
@@ -242,3 +252,7 @@ Muse 纯协议反代系统（内置协议注册机），提供任务接口、账
 ## Star
 
 [![Star History Chart](https://api.star-history.com/svg?repos=lichao199208/muse2api&type=Date)](https://www.star-history.com/#lichao199208/muse2api&Date)
+
+### 中转站 API Key
+
+在 **设置 → API Key → 新建 Key** 为每个中转站创建独立密钥，支持复制接入信息、编辑额度/模型白名单/到期时间、停用和轮换。详细接入步骤与调用次数口径见 [API Key 文档](docs/api-keys.md)。所有 Key 共享账号池，每账号仍最多一个生成任务。

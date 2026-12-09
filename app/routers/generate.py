@@ -138,8 +138,8 @@ async def generate_gallery(request: Request, limit: int = 18):
                    prompt_preview, upstream_task_id, method, error
             FROM call_logs
             WHERE api_type IN ('image', 'video')
-              AND ifnull(path,'') NOT LIKE '%/chat/completions%'
-              AND UPPER(ifnull(method,'POST')) = 'POST'
+              AND COALESCE(path,'') NOT LIKE '%/chat/completions%'
+              AND UPPER(COALESCE(method,'POST')) = 'POST'
             ORDER BY id DESC
             LIMIT ?
             """,

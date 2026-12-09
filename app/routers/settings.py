@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app import api_keys
 from app.auth_admin import require_admin
@@ -19,6 +19,7 @@ def _public_config() -> dict[str, Any]:
     s = get_settings()
     return {
         "public_base": s.public_base,
+        "legacy_modules_enabled": s.legacy_modules_enabled,
         "engine_backend": str(getattr(s, "engine_backend", "protocol") or "protocol"),
         "chromium_path": getattr(s, "chromium_path", "") or "",
         "cdp_port": getattr(s, "cdp_port", 19211),
@@ -27,6 +28,14 @@ def _public_config() -> dict[str, Any]:
         "request_timeout_sec": s.request_timeout_sec,
         "stream_idle_timeout_sec": s.stream_idle_timeout_sec,
         "max_concurrency": s.max_concurrency,
+        "per_key_concurrency": s.per_key_concurrency,
+        "chat_concurrency": s.chat_concurrency,
+        "image_concurrency": s.image_concurrency,
+        "video_concurrency": s.video_concurrency,
+        "database_backend": 'postgresql' if s.database_url.startswith(('postgresql://', 'postgres://')) else 'sqlite',
+        "coordination_backend": 'redis' if s.redis_url else 'local',
+        "multi_worker_enabled": False,
+        "generation_queue_capacity": s.generation_queue_capacity,
         "media_auth_required": s.media_auth_required,
         "rewrite_media_urls": s.rewrite_media_urls,
         "console_generate_enabled": s.console_generate_enabled,
@@ -53,19 +62,29 @@ def _public_config() -> dict[str, Any]:
         "acct_408_disable_streak": getattr(s, "acct_408_disable_streak", 3),
         "acct_cooldown_cap_min": getattr(s, "acct_cooldown_cap_min", 30),
         "acct_403_stop_hours": getattr(s, "acct_403_stop_hours", 24),
-        "proxies": getattr(s, "proxies", "") or "",
+        "proxies": "",
+        "legacy_proxy_configured": bool(s.proxies),
         "result_mode": getattr(s, "result_mode", "direct") or "direct",
         "admin_user": s.admin_user,
         "admin_password_set": bool(s.admin_password),
         "env_outbound_keys": len(s.outbound_keys()),
         "token_prefix": s.token_prefix,
-        "outbound_key": (load_overrides().get("outbound_key_display") or ""),
+        "outbound_key": "",
         "overrides": sorted(load_overrides().keys()),
         # deprecated dual-run fields always empty in API surface
         "upstream_base_url": "",
         "upstream_api_key_masked": "",
         "upstream_key_configured": False,
     }
+
+
+@router.get("/scheduler")
+async def scheduler_status(request: Request):
+    require_admin(request)
+    from app.muse_engine.scheduler import scheduler
+    s = get_settings()
+    scheduler.configure(min(s.engine_concurrency, s.max_concurrency), s.generation_queue_capacity)
+    return {"ok": True, **scheduler.snapshot()}
 
 
 @router.get("/summary")
@@ -85,11 +104,16 @@ class SettingsPatch(BaseModel):
     engine_backend: str | None = None  # protocol (default), cdp, or legacy local
     chromium_path: str | None = None
     cdp_port: int | None = None
-    engine_concurrency: int | None = None
+    engine_concurrency: int | None = Field(default=None, ge=1, le=500)
     connect_timeout_sec: float | None = None
     request_timeout_sec: float | None = None
     stream_idle_timeout_sec: float | None = None
-    max_concurrency: int | None = None
+    max_concurrency: int | None = Field(default=None, ge=1, le=500)
+    per_key_concurrency: int | None = Field(default=None, ge=1, le=500)
+    chat_concurrency: int | None = Field(default=None, ge=1, le=500)
+    image_concurrency: int | None = Field(default=None, ge=1, le=500)
+    video_concurrency: int | None = Field(default=None, ge=1, le=500)
+    generation_queue_capacity: int | None = Field(default=None, ge=0, le=10000)
     media_auth_required: bool | None = None
     rewrite_media_urls: bool | None = None
     console_generate_enabled: bool | None = None
@@ -100,7 +124,7 @@ class SettingsPatch(BaseModel):
     signup_muse_base: str | None = None
     default_region: str | None = None
     default_into_pool: bool | None = None
-    queue_wait_sec: int | None = None
+    queue_wait_sec: int | None = Field(default=None, ge=0, le=3600)
     signup_concurrency: int | None = Field(default=None, ge=1, le=10)
     signup_interval_sec: int | None = None
     signup_daily_enabled: bool | None = None
@@ -130,6 +154,10 @@ async def settings_patch(body: SettingsPatch, request: Request):
     require_admin(request)
     data = body.model_dump(exclude_unset=True)
     data.pop("admin_password_confirm", None)
+    if not get_settings().legacy_modules_enabled:
+        if data.get('proxies'):
+            raise HTTPException(400, '请使用独立代理管理并明确绑定账号')
+        data.pop('proxies', None)
 
     if "admin_password" in data:
         pwd = data.get("admin_password")
@@ -137,7 +165,7 @@ async def settings_patch(body: SettingsPatch, request: Request):
         if pwd:
             if confirm is not None and pwd != confirm:
                 raise HTTPException(400, detail={"error": "password_mismatch"})
-            if len(pwd) < 6:
+            if len(pwd) < 12:
                 raise HTTPException(400, detail={"error": "password_too_short"})
         else:
             data.pop("admin_password", None)
@@ -206,6 +234,8 @@ async def proxy_check(request: Request):
     住宅出口，否则账号会被 waitlist/geo-gate，hatch 接口全 403。
     """
     require_admin(request)
+    if not get_settings().legacy_modules_enabled:
+        raise HTTPException(404, '旧代理检测已禁用，请使用独立代理管理')
     import httpx
 
     from app.signup.protocol import mask_proxy_url, parse_proxy_list
@@ -279,7 +309,7 @@ async def get_outbound_key(request: Request):
     require_admin(request)
     from app.runtime_settings import load_overrides
 
-    return {"ok": True, "token": load_overrides().get("outbound_key_display") or ""}
+    return {"ok": True, "token": "", "message": "完整密钥仅创建或轮换时显示一次"}
 
 
 @router.post("/outbound-key/regenerate")
@@ -297,7 +327,7 @@ async def regenerate_outbound_key(request: Request):
     token = (item or {}).get("token") or ""
     if not token:
         raise HTTPException(status_code=500, detail={"error": "rotate_failed"})
-    set_overrides({"outbound_key_display": token})
+    set_overrides({"outbound_key_display": None})
     return {"ok": True, "token": token, "id": (item or {}).get("id")}
 
 
@@ -307,22 +337,36 @@ async def list_keys(request: Request):
     return {"ok": True, "items": api_keys.list_keys()}
 
 
-class KeyCreate(BaseModel):
+class KeyExpiry(BaseModel):
+    expires_at: str | None = None
+
+    @field_validator("expires_at")
+    @classmethod
+    def valid_expiry(cls, value):
+        if not value:
+            return None
+        from datetime import datetime
+        from app.api_keys import TZ
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=TZ)
+        return parsed.isoformat()
+
+
+class KeyCreate(KeyExpiry):
     name: str = ""
-    quota_total: int | None = Field(default=None)
-    daily_limit: int | None = Field(default=None)
+    quota_total: int | None = Field(default=None, ge=0)
+    daily_limit: int | None = Field(default=None, ge=0)
     models_allow: str | list[str] | None = None
     enabled: bool = True
-    expires_at: str | None = None
 
 
-class KeyPatch(BaseModel):
+class KeyPatch(KeyExpiry):
     name: str | None = None
-    quota_total: int | None = None
-    daily_limit: int | None = None
+    quota_total: int | None = Field(default=None, ge=0)
+    daily_limit: int | None = Field(default=None, ge=0)
     models_allow: str | list[str] | None = None
     enabled: bool | None = None
-    expires_at: str | None = None
     reset_quota_used: bool | None = None
     reset_daily_used: bool | None = None
 

@@ -20,7 +20,10 @@ const TITLE = {
   refills: ['补号系统', '<svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="6"/></svg>'],
   settings: ['系统设置', '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>'],
 };
-const STATUS = { ok: '可用', pending_vm: '已注册待分配', cooling: '冷却中', no_quota: '额度用尽', invalid: '异常', disabled: '已停用', unknown: '未检测' };
+TITLE.proxies = ['代理管理', ICON.refresh];
+TITLE.groups = ['账号分组', ICON.edit];
+let legacyModulesEnabled = false;
+const STATUS = { ok: '可用', valid: '已验证', pending: '待验证', proxy_error: '代理异常', workspace_required: '工作区未就绪', rate_limited: '上游限流', forbidden: '授权受限', unsupported: '暂不支持', unavailable: '检测未完成', duplicate: '重复凭证', pending_vm: '待分配', cooling: '冷却中', no_quota: '额度用尽', invalid: '授权失效', disabled: '已停用', unknown: '未检测' };
 const HTTP_LABEL = {
   400: '请求无效', 401: '未授权', 403: '拒绝访问', 404: '未找到',
   408: '上游超时', 429: '请求过频', 500: '上游错误', 502: '网关错误',
@@ -349,6 +352,7 @@ const left = (ms) => { const s = Math.max(0, Math.round((ms - Date.now()) / 1000
 function go(page) { location.hash = '#' + page; }
 function route() {
   let page = (location.hash || '#overview').slice(1);
+  if (!legacyModulesEnabled && ['cards', 'refills', 'subs'].includes(page)) page = 'accounts';
   if (page === 'subs') { location.hash = '#refills'; return; }
   const p = TITLE[page] ? page : 'overview';
   document.querySelectorAll('.nav[data-page]').forEach(b => b.classList.toggle('active', b.dataset.page === p));
@@ -1163,6 +1167,7 @@ async function pageChat() {
 }
 
 /* ---------- accounts ---------- */
+const accountChecks = new Set();
 const AS = { status: 'all', q: '', sort: 'imported', page: 1, size: parseInt(localStorage.getItem('pgsize') || '12', 10), sel: new Set(), items: [], total: 0, pages: 1 };
 
 async function pageAccounts() {
@@ -1172,7 +1177,7 @@ async function pageAccounts() {
   <div class="card">
     <div class="tools">
       <div class="l">
-        <select id="fs"><option value="all">状态：全部</option><option value="ok">可用</option><option value="pending_vm">已注册待分配</option><option value="unknown">未检测</option><option value="invalid">异常</option><option value="disabled">已停用</option></select>
+        <select id="fs"><option value="all">状态：全部</option>${Object.entries(STATUS).filter(([k]) => k !== 'valid').map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
         <select id="so"><option value="imported">按导入时间</option><option value="used">按最近使用</option><option value="success">按成功数</option><option value="name">按名称</option></select>
         <input type="text" id="q" placeholder="搜索 邮箱 / 名称 / ID / 备注" />
       </div>
@@ -1183,12 +1188,12 @@ async function pageAccounts() {
         <button class="btn" data-x="all">导出全部</button>
         <button class="btn" data-b="enable">启用</button>
         <button class="btn" data-b="disable">停用</button>
-        <button class="btn" data-b="reset">解除冷却</button>
+        <button class="btn" id="network-batch">网络 / 分组</button>
         <button class="btn danger" data-b="delete">删除</button>
       </div>
     </div>
     <div class="tablewrap"><table class="acc-table">
-      <thead><tr><th style="width:36px"><input type="checkbox" id="all" /></th><th>标签</th><th>账号</th><th class="hide-m">ID</th><th>状态</th><th>有效期</th><th>额度</th><th>启用</th><th>Cookie</th><th class="hide-m">最后使用</th><th style="min-width:220px">操作</th></tr></thead>
+      <thead><tr><th style="width:36px"><input type="checkbox" id="all" /></th><th>名称 / 标签</th><th>账号</th><th>代理 / 分组</th><th>授权状态</th><th>有效期</th><th>额度</th><th>启用</th><th>当前任务 / 并发</th><th class="hide-m">最后使用</th><th style="min-width:220px">操作</th></tr></thead>
       <tbody id="tb"></tbody></table></div>
     <div class="pager">
       <span id="info"></span>
@@ -1201,6 +1206,7 @@ async function pageAccounts() {
   $('#so').onchange = () => { AS.sort = $('#so').value; AS.page = 1; load(); };
   let qt; $('#q').oninput = () => { clearTimeout(qt); qt = setTimeout(() => { AS.q = $('#q').value.trim(); AS.page = 1; load(); }, 300); };
   $('#rf').onclick = load; $('#imp').onclick = importDlg;
+  $('#network-batch').onclick = () => AS.sel.size ? accountNetworkDialog([...AS.sel], load) : toast('请先勾选账号', true);
   $('#p1').onclick = () => { AS.page = 1; load(); };
   $('#pp').onclick = () => { AS.page = Math.max(1, AS.page - 1); load(); };
   $('#pn').onclick = () => { AS.page = Math.min(AS.pages, AS.page + 1); load(); };
@@ -1219,7 +1225,9 @@ async function pageAccounts() {
     $('#asum').innerHTML = [
       ['总计', total != null ? total : (a.total || 0), 'c-disabled'],
       ['可用', a.ok || a.active || a.healthy || 0, 'c-ok'],
-      ['待分配', a.pending_vm || 0, 'c-pending_vm'],
+      ['待验证', a.pending || 0, 'c-pending_vm'],
+      ['工作区未就绪', a.workspace_required || a.pending_vm || 0, 'c-pending_vm'],
+      ['代理异常', a.proxy_error || 0, 'c-invalid'],
       ['使用中', a.busy || 0, 'c-busy'],
       ['冷却', a.cooling || 0, 'c-cooling'],
       ['额度用尽', a.no_quota || 0, 'c-no_quota'],
@@ -1238,7 +1246,11 @@ async function pageAccounts() {
     $('#tb').innerHTML = AS.items.map(a => {
       const st = a.busy
         ? '<span class="chip c-busy">使用中</span>'
-        : `<span class="chip c-${a.status || 'unknown'}" title="${esc(a.lastError || a.note || '')}">${STATUS[a.status] || a.status || '未检测'}</span>`;
+        : `<span class="chip c-${esc(a.status || 'unknown')}" title="${esc(a.auth_error || a.lastError || a.note || '')}">${esc(STATUS[a.status] || a.status || '未检测')}</span>`;
+      const verifiedUnknown = a.auth_state === 'valid'
+        && a.workspace?.verification_stage === 'complete'
+        && a.workspace?.vm_state === 'UNKNOWN';
+      const authHint = a.auth_error || (verifiedUnknown ? '协议验证通过；上游工作区状态为 UNKNOWN' : '');
       const miss = a.essential_ok === false ? ' <span class="chip c-invalid" title="缺少核心 Cookie">缺核心</span>' : '';
       const en = `<label class="en-sw" title="${a.enabled ? '点击停用' : '点击启用'}"><input type="checkbox" data-en="${a.id}" ${a.enabled ? 'checked' : ''} /><span>${a.enabled ? '开' : '关'}</span></label>`;
       const ck = a.hasCookie
@@ -1246,20 +1258,21 @@ async function pageAccounts() {
         : `<span class="sub">无</span>${miss}`;
       return `<tr>
         <td><input type="checkbox" data-id="${a.id}" ${AS.sel.has(a.id) ? 'checked' : ''}></td>
-        <td class="acc-cell"><b>${esc(a.tag || a.label || '—')}</b></td>
+        <td class="acc-cell"><b>${esc(a.tag || a.label || '—')}</b><div class="hint">${esc((a.tags || []).join(' · '))}</div></td>
         <td class="acc-cell">${esc(a.account || a.email || a.label || '—')}</td>
-        <td class="hide-m mono">${esc(a.id)}</td>
-        <td>${st}</td>
+        <td>${esc(a.proxy?.server || (a.proxy_id ? '代理不可用' : '直连'))}<div class="hint">${esc((a.groups || []).map(g => g.name).join(' · ') || '未分组')}</div></td>
+        <td>${st}${authHint ? `<div class="hint" style="max-width:260px;white-space:normal">${esc(authHint)}</div>` : ''}</td>
         <td>${expiryBadge(a)}</td>
         <td>${quotaBadge(a)}</td>
         <td>${en}</td>
-        <td>${ck}</td>
+        <td>${a.active_tasks || 0} / ${a.concurrency || 1}<div class="hint">Cookie ${ck}</div></td>
         <td class="hide-m mono" title="${a.last_used ? fmtTime(tsMs(a.last_used)) : ''}">${agoUnix(a.last_used)}</td>
         <td><div class="acts">
-          <button class="ab" data-a="check" data-id="${a.id}" title="检测 Cookie 并刷新额度">检测</button>
+          <button class="ab" data-a="check" data-id="${a.id}" ${accountChecks.has(a.id) ? 'disabled' : ''} title="验证授权，不唤醒工作区">检测</button>
+          <button class="ab" data-a="recover" data-id="${a.id}" ${accountChecks.has(a.id) || !a.enabled ? 'disabled' : ''} title="仅唤醒已有授权工作区，等待就绪并验证协议">${accountChecks.has(a.id) ? '验证中…' : '唤醒并检测'}</button>
           <button class="ab" data-a="quota" data-id="${a.id}" title="查询额度">额度</button>
           <button class="ab" data-a="edit" data-id="${a.id}">编辑</button>
-          <button class="ab" data-a="reset" data-id="${a.id}" title="重新检测 / 恢复">恢复</button>
+          <button class="ab" data-a="network" data-id="${a.id}">网络</button>
           <button class="ab danger" data-a="del" data-id="${a.id}">删除</button>
         </div></td></tr>`;
     }).join('') || '<tr><td colspan="11" style="padding:40px;color:var(--muted)">暂无账号，点击右上角「导入账号」</td></tr>';
@@ -1276,19 +1289,21 @@ async function pageAccounts() {
   async function rowAction(act, id) {
     const a = AS.items.find(x => x.id === id);
     try {
-      if (act === 'check') {
-        toast('检测中…');
-        const r = await api(`/api/accounts/${id}/check`, { method: 'POST' });
-        const pending = (r.note || r.message || '工作区尚未分配（等 VM 供货）').replace(/^登录态有效[，,·]?\s*/, '');
-        toast(r.ok
-          ? (r.assigned === false ? ('登录态有效 · ' + pending) : '登录有效，工作区已分配')
-          : ('检测失败: ' + (r.error || r.message || r.status)), !r.ok);
+      if (act === 'check' || act === 'recover') {
+        if (accountChecks.has(id)) return;
+        accountChecks.add(id); draw();
+        try {
+          toast(act === 'recover' ? '正在恢复已有工作区并验证授权，等待就绪最多约 60 秒，网络和协议验证另需时间…' : '检测中…');
+          const r = await api(`/api/accounts/${id}/${act}`, { method: 'POST' });
+          toast(r.ok ? '授权、工作区和协议验证通过，可以调用' : ('未通过：' + (r.message || r.error || r.state)), !r.ok);
+        } finally { accountChecks.delete(id); draw(); }
       }
-      else if (act === 'quota') { toast('查询额度…'); const r = await api(`/api/accounts/${id}/quota`, { method: 'POST' }); toast(r.found ? (`额度：${r.plan || '?'}，周用量已用 ${r.weekly_used_pct ?? '?'}%`) : ('未读到额度' + (r.error || r.message ? ': ' + (r.error || r.message) : '')), !r.found); }
+      else if (act === 'quota') { toast('查询额度…'); const r = await api(`/api/accounts/${id}/quota`, { method: 'POST' }); toast(r.found ? (`额度：${r.plan || '?'}，周用量已用 ${r.weekly_used_pct ?? '?'}%`) : ('未读到额度' + (r.error || r.message || r.quota?.message ? ': ' + (r.error || r.message || r.quota?.message) : '')), !r.found); }
       else if (act === 'toggle') await api('/api/accounts/' + id, { method: 'PATCH', body: { enabled: !a.enabled } });
       else if (act === 'reset') await api('/api/accounts/batch', { method: 'POST', body: { ids: [id], action: 'reset' } });
       else if (act === 'del') { if (!await ask('删除账号 ' + (a.label || a.name) + ' ？')) return; await api('/api/accounts/batch', { method: 'POST', body: { ids: [id], action: 'delete' } }); AS.sel.delete(id); }
       else if (act === 'edit') return editDlg(a);
+      else if (act === 'network') return accountNetworkDialog([id], load, a);
       load();
     } catch (e) { toast(e.message, true); }
   }
@@ -1314,19 +1329,26 @@ async function pageAccounts() {
   }
   function importDlg() {
     modal(`<h3>导入账号</h3>
-      <p class="hint" style="margin:0 0 8px">每行一个账号：<code>Cookie</code>、<code>备注名----Cookie</code> 或 <code>label | Cookie</code>。导入后推送到上游 muse2api 号池；完整 Cookie 不会回显到表格。</p>
-      <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><button class="btn" id="pick">选择文件导入（txt / csv）</button><span class="hint" id="fn" style="margin:0"></span><input type="file" id="ff" accept=".txt,.csv,.json,text/plain" class="hidden" /></div>
-      <textarea id="txt" style="min-height:220px" placeholder="粘贴账号 Cookie…"></textarea>
-      <label class="f" style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="rep" /> 覆盖现有号池（先清空）</label>
+      <p class="hint">Cookie 是敏感登录凭证，仅导入你拥有授权的账号。加密保存，不回显已保存凭证。每次最多 100 个，导入后逐个检测实际授权；检测失败的账号不能调用。</p>
+      <p class="hint">文本每行一个：Cookie 或 备注名----Cookie。也支持 JSON 数组：[{"label":"名称","cookies":{"hatch_sess":"…"},"proxy_id":"可选代理 ID"}]。需要代理时请先在代理管理创建。</p>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><button class="btn" id="pick">选择文件（txt / json）</button><span class="hint" id="fn" style="margin:0"></span><input type="file" id="ff" accept=".txt,.json,text/plain,application/json" class="hidden" /></div>
+      <textarea id="txt" spellcheck="false" autocomplete="off" style="min-height:220px;-webkit-text-security:disc" placeholder="粘贴授权 Cookie 或 JSON…"></textarea>
+      <label class="f"><input type="checkbox" id="show-import" /> 显示本次输入</label><p class="hint" id="import-state" aria-live="polite"></p>
       <div class="foot"><button class="btn" id="cx">取消</button><button class="btn primary" id="ok">导入</button></div>`, m => {
       $('#pick', m).onclick = () => $('#ff', m).click();
-      $('#ff', m).onchange = async (e) => { const f = e.target.files[0]; if (!f) return; const tx = await f.text(); $('#txt', m).value = ($('#txt', m).value ? $('#txt', m).value.replace(/\s+$/, '') + '\n' : '') + tx; $('#fn', m).textContent = f.name + ' · ' + tx.split(/\r?\n/).filter(x => x.trim()).length + ' 行'; };
+      $('#ff', m).onchange = async (e) => { const f = e.target.files[0]; if (!f) return; if (f.size > 6600000) return toast('文件超过大小限制', true); $('#txt', m).value = await f.text(); $('#fn', m).textContent = f.name; };
+      $('#show-import', m).onchange = e => { $('#txt', m).style.webkitTextSecurity = e.target.checked ? 'none' : 'disc'; };
       $('#cx', m).onclick = () => m.remove();
       $('#ok', m).onclick = async () => {
+        $('#ok', m).disabled = true;
+        $('#import-state', m).textContent = '正在逐个验证 HTTP 会话和 Noise 授权，耗时取决于账号数与网络，请勿重复提交。';
         try {
-          const r = await api('/api/accounts/import', { method: 'POST', body: { text: $('#txt', m).value, replace: $('#rep', m).checked } });
-          toast(`新增 ${r.added}，重复 ${r.duplicate}，现有 ${r.total}`); m.remove(); AS.page = 1; load();
-        } catch (e) { toast(e.message, true); }
+          const r = await api('/api/accounts/import', { method: 'POST', body: { text: $('#txt', m).value } });
+          $('#txt', m).value = '';
+          $('#import-state', m).textContent = `新增 ${r.added} · 验证可用 ${r.verified} · 暂不可用 ${r.unavailable} · 重复 ${r.duplicate}。` + (r.items || []).filter(x => !x.ok && !x.duplicate).map(x => `${x.id}: ${x.message || STATUS[x.state] || x.state}`).join('；');
+          AS.page = 1; load();
+        } catch (e) { $('#import-state', m).textContent = e.message; }
+        finally { $('#ok', m).disabled = false; }
       };
     });
   }
@@ -1335,14 +1357,14 @@ async function pageAccounts() {
     full = full.item || full;
     const email0 = full.email || full.account || a.email || a.account || a.label || '';
     const name0 = full.name || a.name || '';
-    const pwd0 = full.password || '';
-    const ck0 = full.cookie || '';
+
+
     const fpText = full.fingerprint_text || (full.fingerprint ? JSON.stringify(full.fingerprint, null, 2) : '') || full.fingerprint_summary || '';
     const fpSummary = full.fingerprint_label || full.fingerprint_summary || full.fingerprint_profile || '无';
     modal(`<h3>编辑账号 <span class="mono" style="color:var(--muted)">${esc(a.id)}</span></h3>
       <label class="f">账号（邮箱）</label><input type="text" id="em" value="${esc(email0)}" placeholder="注册邮箱" />
       <label class="f">名字</label><input type="text" id="nm" value="${esc(name0)}" placeholder="显示名字" />
-      <label class="f">密码</label><input type="text" id="pw" value="${esc(pwd0)}" placeholder="${full.has_password ? '已保存，可修改' : '登录密码'}" autocomplete="off" />
+      <label class="f">密码（留空不修改）</label><input type="password" id="pw" placeholder="${full.has_password ? '已保存，不回显' : '可选'}" autocomplete="new-password" />
       <label class="f">备注</label><input type="text" id="nt" value="${esc(full.note || a.note || '')}" placeholder="可选备注" />
       <label class="f" style="display:flex;justify-content:space-between;align-items:center"><span>Cookie（留空不改；完整粘贴可更换）</span><button class="btn" id="cp" style="height:24px;padding:0 10px;font-size:12px">复制框内</button></label>
       <textarea id="ck" spellcheck="false" style="min-height:120px;word-break:break-all" placeholder="完整 Cookie，留空表示不修改"></textarea>
@@ -1362,10 +1384,10 @@ async function pageAccounts() {
           email: $('#em', m).value.trim(),
           name: $('#nm', m).value.trim(),
           note: $('#nt', m).value,
-          password: $('#pw', m).value,
           label: $('#em', m).value.trim(),
         };
         if (ck) body.cookie = ck;
+        if ($('#pw', m).value) body.password = $('#pw', m).value;
         try { await api('/api/accounts/' + a.id, { method: 'PATCH', body }); toast('已保存'); m.remove(); load(); }
         catch (e) { toast(e.message, true); }
       };
@@ -1395,28 +1417,34 @@ async function pageSettings() {
   const groups = [];
   const tab = (id, label, desc, icon, cards) => groups.push({ id, label, desc, icon, cards });
   tab('engine', '引擎与性能', '生成引擎、超时并发与媒体策略', IC.engine, [
+    card('生成队列', '每个账号同时处理一个生成任务；以下为当前进程状态', '<div id="generation-status" class="hint">正在读取…</div><button class="btn" id="refresh-generation-status" type="button">刷新状态</button>'),
     card('生成引擎', '纯协议 Noise 或旧 CDP 引擎，以及对外访问地址', `
       <div class="form-grid">
         <div class="span2"><label class="f">引擎后端</label>
           <select id="engine_backend"><option value="protocol">纯协议 protocol（Noise + chat.stream，无 Chromium）</option><option value="cdp">旧浏览器 cdp / local</option></select></div>
         <div class="span2"><label class="f">Chromium 路径（空=自动探测）</label><input type="text" id="chromium_path" value="${esc(s.chromium_path || '')}" placeholder="/usr/bin/google-chrome" /></div>
         <div><label class="f">CDP 端口</label><input type="number" id="cdp_port" value="${s.cdp_port ?? 19211}" min="1024" max="65535" /></div>
-        <div><label class="f">引擎并发</label><input type="number" id="engine_concurrency" value="${s.engine_concurrency ?? 2}" min="1" max="32" /></div>
+        <div><label class="f">引擎并发</label><input type="number" id="engine_concurrency" value="${s.engine_concurrency ?? 2}" min="1" max="500" /></div>
         <div class="span2"><label class="f">本机公网地址 Public Base（改写媒体链接）</label><input type="text" id="public_base" value="${esc(s.public_base || '')}" placeholder="http://127.0.0.1:8090" /></div>
       </div>`),
-    card('超时与并发', '请求生命周期与排队控制', `<div class="form-grid">
+    card('超时与并发', '对话、图片、视频共用队列；实际并发取引擎与请求上限的较小值，每账号最多一个任务', `<div class="form-grid">
       ${num('connect_timeout_sec', '连接超时 (秒)', s.connect_timeout_sec ?? 10, '', 1, 120, 0.5)}
       ${num('request_timeout_sec', '请求超时 (秒)', s.request_timeout_sec ?? 120, '', 5, 600, 1)}
       ${num('stream_idle_timeout_sec', 'SSE 空闲超时 (秒)', s.stream_idle_timeout_sec ?? 60, '', 5, 600, 1)}
-      ${num('max_concurrency', '最大并发请求', s.max_concurrency ?? 32, '', 1, 500)}
-      ${num('queue_wait_sec', '排队最长等待 (秒)', s.queue_wait_sec ?? 25, '', 0, 600)}
+      ${num('max_concurrency', '最大并发请求', s.max_concurrency ?? 8, '', 1, 500)}
+      ${num('per_key_concurrency', '每个 API Key 并发', s.per_key_concurrency ?? 8, '同一 Key 共享额度；尚未提供用户级聚合', 1, 500)}
+      ${num('chat_concurrency', '文本模型并发', s.chat_concurrency ?? 8, '模型别名共享此额度', 1, 500)}
+      ${num('image_concurrency', '图片模型并发', s.image_concurrency ?? 8, '', 1, 500)}
+      ${num('video_concurrency', '视频模型并发', s.video_concurrency ?? 8, '', 1, 500)}
+      ${num('generation_queue_capacity', '最大排队任务数', s.generation_queue_capacity ?? 64, '队满返回 429；0 = 不排队', 0, 10000)}
+      ${num('queue_wait_sec', '排队最长等待 (秒)', s.queue_wait_sec ?? 25, '包括等待执行位置及空闲账号的时间', 0, 3600)}
       ${num('record_keep_days', '记录保留 (天)', s.record_keep_days ?? 30, '0 = 不自动清理', 0, 3650)}
     </div>`),
     card('媒体与试调', '媒体链接访问、试调开关与计费口径', `<div class="form-grid two">
       ${bool('media_auth_required', '媒体链接鉴权', !!s.media_auth_required, '关闭：/v1/media 可裸链', '开启：需 Bearer')}
       ${bool('rewrite_media_urls', '改写媒体到本机', s.rewrite_media_urls !== false, '关闭：保留上游 URL', '开启：改写到 Public Base')}
       ${bool('console_generate_enabled', '管理台试调', s.console_generate_enabled !== false, '关闭：生图页不可用', '开启：发短时 Token')}
-      ${bool('charge_on_upstream_error', '上游错误也扣 Key 额度', !!s.charge_on_upstream_error, '关闭：仅成功扣减', '开启：失败也计次')}
+      ${bool('charge_on_upstream_error', '上游错误也扣 Key 额度', !!s.charge_on_upstream_error, '关闭：HTTP 错误退回次数', '开启：HTTP 5xx 也计次')}
     </div>`, true),
   ]);
   tab('signup', '注册补号', '注册默认值、并发与每日看门狗', IC.signup, [
@@ -1436,22 +1464,22 @@ async function pageSettings() {
       ${num('signup_daily_count', '每天补几个 (0=全部待补)', s.signup_daily_count ?? 20, '', 0, 100000)}
     </div>`),
   ]);
-  tab('sched', '账号调度', '防关联节奏、额度与异常冷却', IC.sched, [
-    card('防关联 / 账号调度', '控制号池中每个账号的使用节奏，降低关联与风控风险', `<div class="form-grid">
+  tab('sched', '账号调度', '授权容量、提交间隔与异常冷却', IC.sched, [
+    card('账号调度', '按授权容量配置上限；上游拒绝或限流后不换账号重试', `<div class="form-grid">
       ${num('acct_min_interval_sec', '同号提交间隔 (秒)', s.acct_min_interval_sec ?? 20, '', 0, 3600)}
       ${num('acct_interval_jitter_pct', '间隔抖动 (%)', s.acct_interval_jitter_pct ?? 40, '', 0, 200)}
       ${num('acct_global_daily_cap', '全号每日上限 (0=不限)', s.acct_global_daily_cap ?? 0, '', 0, 100000)}
-      ${num('acct_daily_quota', '单号 24h 额度 (0=不限)', s.acct_daily_quota ?? 3, '', 0, 10000)}
-      ${num('acct_rotate_attempts', '单请求换号次数', s.acct_rotate_attempts ?? 5, '', 1, 8)}
+      ${num('acct_daily_quota', '单号每日调用上限 (0=不限)', s.acct_daily_quota ?? 3, '北京时间每日零点重置；这是网关上限，不代表上游剩余额度。', 0, 10000)}
+      <input type="hidden" id="acct_rotate_attempts" value="1" />
       ${num('acct_408_cooldown_min', '408 冷却 (分)', s.acct_408_cooldown_min ?? 3, '', 0, 600)}
       ${num('acct_408_disable_streak', '连续 408 自动禁用 (次)', s.acct_408_disable_streak ?? 3, '', 0, 100)}
       ${num('acct_cooldown_cap_min', '冷却上限 (分)', s.acct_cooldown_cap_min ?? 30, '', 0, 1440)}
       ${num('acct_403_stop_hours', '403 停用 (小时)', s.acct_403_stop_hours ?? 24, '', 0, 720)}
     </div>`, true),
   ]);
-  tab('net', '代理与结果', '出口代理列表与生成结果回传方式', IC.net, [
-    card('代理与结果模式', '注册与生成请求使用的出口代理，以及结果的交付方式', `<div class="form-grid">
-      <div class="span2"><label class="f">代理列表（每行一个，支持 http/socks5，可含账号，支持 {sid} 占位；没写协议时按 SOCKS5）</label>
+  tab('net', '结果设置', '生成结果回传方式', IC.net, [
+    card('结果模式', '账号出口请在代理管理中创建，再到账号管理明确绑定', `<div class="form-grid">
+      <div class="span2" style="display:${s.legacy_modules_enabled ? 'block' : 'none'}"><label class="f">旧模块代理配置（留空不改；保存内容不回显）</label>
         <textarea id="proxies" style="min-height:110px" placeholder="us.udealproxy.com:6666:userId-7992-region-us-session-{sid}-sessTime-5:自己的密码&#10;socks5h://user:pass@host:3010&#10;支持 host:port:user:pass / user:pass@host:port / 完整 URL，{sid} 自动换会话">${esc(s.proxies || '')}</textarea>
         <div class="chips" style="margin-top:8px"><button class="btn" id="ptest">测试代理</button><span class="hint" style="margin:0" id="ptestres"></span></div></div>
       <div class="span2"><label class="f">生成结果模式 result_mode</label>
@@ -1459,26 +1487,51 @@ async function pageSettings() {
     </div>`, true),
   ]);
   tab('r2', 'R2 存储', 'R2 回传模式使用的存储账号池', IC.r2, ['<div id="r2host"></div>']);
-  tab('sec', '安全与密钥', '管理员密码与对外 API Key', IC.sec, [
-    card('安全', '修改管理台登录密码与对外调用密钥', `<div class="form-grid">
+  const apiRoot = (s.public_base || location.origin).replace(/\/+$/, '');
+  const sdkBase = apiRoot + '/v1';
+  tab('keys', 'API Key', '创建密钥，供中转站接入', IC.sec, [
+    card('对外 API Key', '每个中转站使用独立 Key，共享账号池；创建与修改即时生效', `
+      <div class="toolbar"><button class="btn primary" id="kadd">新建 Key</button><button class="btn" id="krefresh">刷新</button><span id="ksum"></span></div>
+      <p class="hint">额度按受理的生成请求次数计数，空白为不限，0 为禁止生成；每日额度按北京时间重置。查询不扣额度。异步任务、流式请求受理后即计一次。</p>
+      <div class="tablewrap"><table><thead><tr><th>名称 / 前缀</th><th>累计调用</th><th>今日调用</th><th>模型 / 到期</th><th>状态</th><th>操作</th></tr></thead><tbody id="ktb"></tbody></table></div>`, true),
+    card('中转站接入信息', '渠道类型选择 OpenAI 兼容；按中转站字段要求填写地址', `
+      <label class="f">服务地址（中转站通常填此项，由中转站追加 /v1）</label><input type="text" readonly value="${esc(apiRoot)}" />
+      <label class="f">OpenAI SDK Base URL（包含 /v1）</label><input type="text" readonly value="${esc(sdkBase)}" />
+      <p class="hint">Authorization: Bearer &lt;创建的 Key&gt;</p>
+      <p class="hint">对话：muse-spark · 图片：muse-image · 视频：muse-video。gpt-4o-mini 仅为 Muse 对话兼容别名。</p>
+      <p class="hint">外部中转站需要能访问此服务。127.0.0.1 / localhost 仅供本机；部署后在「引擎与性能」设置 Public Base 为可访问域名。</p>
+      <button class="btn" id="kguide">复制接入信息</button>`, true),
+  ]);
+  tab('sec', '管理台安全', '管理员登录密码', IC.sec, [
+    card('安全', '修改管理台登录密码', `<div class="form-grid">
       <div><label class="f">管理员用户名</label><input type="text" id="admin_user" value="${esc(s.admin_user || 'admin')}" readonly /></div>
-      <div><label class="f">新密码（≥6，留空不改）</label><input type="password" id="admin_password" autocomplete="new-password" /></div>
-      <div class="span2"><label class="f">确认新密码</label><input type="password" id="admin_password_confirm" autocomplete="new-password" /></div>
-    
-      <div class="span2"><label class="f">API Key（外部调用 /v1/images/generate：Authorization: Bearer …）</label><div style="display:flex;gap:8px"><input type="text" id="apikey" readonly value="${esc(s.outbound_key || '')}" style="flex:1" /><button class="btn" id="kcopy" type="button">复制</button><button class="btn" id="krot" type="button">重新生成</button></div></div></div>`, true),
+      <div><label class="f">新密码（≥12，留空不改）</label><input type="password" id="admin_password" autocomplete="new-password" /></div>
+      <div class="span2"><label class="f">确认新密码</label><input type="password" id="admin_password_confirm" autocomplete="new-password" /></div></div>`, true),
   ]);
   $('#st').innerHTML = `<div class="stabs-layout">
-    <aside class="stabs" role="tablist">${groups.map(g => `<button class="stab" type="button" role="tab" data-tab="${g.id}">
+    <aside class="stabs" role="tablist">${groups.filter(g => s.legacy_modules_enabled || g.id !== 'signup').map(g => `<button class="stab" type="button" role="tab" data-tab="${g.id}">
       <span class="ic">${g.icon}</span><span class="t"><b>${g.label}</b><small>${g.desc}</small></span></button>`).join('')}</aside>
     <section class="stab-body">${groups.map(g => `<div class="stab-panel" role="tabpanel" data-panel="${g.id}">
       <div class="stab-hero"><span class="ic">${g.icon}</span><div><h3>${g.label}</h3><p>${g.desc}</p></div></div>
       <div class="stab-cards">${g.cards.join('')}</div></div>`).join('')}</section></div>`;
+  async function refreshGenerationStatus() {
+    const target = $('#generation-status');
+    try {
+      const state = await api('/api/settings/scheduler');
+      if (target && target.isConnected) target.textContent = `执行位置 ${state.running} / ${state.concurrency} · 使用中账号 ${state.busy_accounts} · 排队 ${state.queued} / ${state.queue_capacity} · ${s.database_backend === 'postgresql' ? 'PostgreSQL' : 'SQLite'} · ${state.coordination === 'redis' ? 'Redis 协调' : '本地协调'} · ${state.accepting ? '接收任务' : '已停止接收，请检查服务'} · 单 Worker`;
+    } catch (e) {
+      if (target && target.isConnected) target.textContent = '读取失败：' + e.message;
+    }
+  }
+  $('#refresh-generation-status').onclick = refreshGenerationStatus;
+  refreshGenerationStatus();
   const showTab = id => {
+    if (!s.legacy_modules_enabled && id === 'signup') id = 'engine';
     if (!groups.some(g => g.id === id)) id = groups[0].id;
     document.querySelectorAll('#st .stab').forEach(b => { const on = b.dataset.tab === id; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
     document.querySelectorAll('#st .stab-panel').forEach(p => p.classList.toggle('on', p.dataset.panel === id));
     $('#tst').style.display = id === 'engine' ? '' : 'none';
-    $('#save').style.display = id === 'r2' ? 'none' : '';
+    $('#save').style.display = ['r2', 'keys'].includes(id) ? 'none' : '';
     try { localStorage.setItem('settings_tab', id); } catch (_) {}
   };
   document.querySelectorAll('#st .stab').forEach(b => b.onclick = () => showTab(b.dataset.tab));
@@ -1496,60 +1549,75 @@ async function pageSettings() {
   $('#proxy_scheduled_keepalive').value = String(!!s.proxy_scheduled_keepalive);
   const eb=$('#engine_backend'); if(eb) eb.value=(s.engine_backend === 'local' || s.engine_backend === 'cdp') ? 'cdp' : 'protocol';
 
+  let keyItems = [];
+  const connectionInfo = raw => `服务地址: ${apiRoot}\nOpenAI Base URL: ${sdkBase}\nAuthorization: Bearer ${raw || '<API Key>'}\n模型: muse-spark / muse-image / muse-video`;
+  async function copyKeyText(text) {
+    try { await navigator.clipboard.writeText(text); toast('已复制'); }
+    catch (_) { toast('请选择文本手动复制', true); }
+  }
+  $('#kguide').onclick = () => copyKeyText(connectionInfo());
+  $('#krefresh').onclick = () => loadKeys();
   async function loadKeys() {
     let d; try { d = await api('/api/settings/keys'); } catch (e) { $('#ktb').innerHTML = `<tr><td colspan="6">${esc(e.message)}</td></tr>`; return; }
-    const items = d.items || [];
-    $('#ksum').innerHTML = `<span class="chip c-disabled">共 ${items.length}</span><span class="chip c-ok">启用 ${items.filter(x => x.enabled !== false).length}</span><span class="chip c-busy">环境 Key ${s.env_outbound_keys || 0}</span>`;
-    $('#ktb').innerHTML = items.map(k => `<tr>
-      <td>${esc(k.name || '-')}<span class="sub mono">#${k.id}</span></td>
-      <td class="mono">${esc(k.prefix || k.key_prefix || '')}…</td>
-      <td class="mono">${k.quota != null ? (k.used || 0) + ' / ' + k.quota : (k.used || 0) + ' / ∞'}</td>
-      <td class="mono">${k.daily_limit != null ? (k.daily_used || 0) + ' / ' + k.daily_limit : '∞'}</td>
-      <td>${k.enabled === false ? '<span class="chip c-disabled">停用</span>' : '<span class="chip c-ok">启用</span>'}</td>
-      <td><div class="acts">
-        <button class="ab" data-a="toggle" data-id="${k.id}">${k.enabled === false ? '启用' : '停用'}</button>
-        <button class="ab" data-a="rotate" data-id="${k.id}">轮换</button>
-        <button class="ab danger" data-a="del" data-id="${k.id}">删除</button>
-      </div></td></tr>`).join('') || '<tr><td colspan="6" style="padding:28px;color:var(--muted)">暂无 Key，点击「新建 Key」</td></tr>';
+    keyItems = d.items || [];
+    $('#ksum').textContent = `共 ${keyItems.length} 把 · 启用 ${keyItems.filter(x => x.enabled).length} · 环境 Key ${s.env_outbound_keys || 0}`;
+    $('#ktb').innerHTML = keyItems.map(k => {
+      const expired = k.expires_at && new Date(k.expires_at).getTime() <= Date.now();
+      const exhausted = (k.quota_total != null && k.quota_total >= 0 && k.quota_used >= k.quota_total) || (k.daily_limit != null && k.daily_limit >= 0 && k.daily_used >= k.daily_limit);
+      const state = !k.enabled ? '停用' : expired ? '已到期' : exhausted ? '额度已用完' : '启用';
+      return `<tr><td>${esc(k.name || '-')}<span class="sub mono">${esc(k.token_prefix || '')} · #${k.id}</span></td>
+      <td class="mono">${k.quota_used || 0} / ${k.quota_total == null || k.quota_total < 0 ? '∞' : k.quota_total}</td><td class="mono">${k.daily_used || 0} / ${k.daily_limit == null || k.daily_limit < 0 ? '∞' : k.daily_limit}</td>
+      <td>${esc((k.models_allow || []).join(', ') || '全部模型')}<span class="sub">${esc(k.expires_at ? new Date(k.expires_at).toLocaleString() : '永不过期')}</span></td>
+      <td><span class="chip ${state === '启用' ? 'c-ok' : 'c-disabled'}">${state}</span></td>
+      <td><div class="acts"><button class="ab" data-a="edit" data-id="${k.id}">编辑</button><button class="ab" data-a="toggle" data-id="${k.id}">${k.enabled ? '停用' : '启用'}</button><button class="ab" data-a="rotate" data-id="${k.id}">轮换</button><button class="ab danger" data-a="del" data-id="${k.id}">删除</button></div></td></tr>`;
+    }).join('') || '<tr><td colspan="6" style="padding:28px;color:var(--muted)">暂无 Key，点击「新建 Key」为中转站创建</td></tr>';
     document.querySelectorAll('#ktb .ab').forEach(b => b.onclick = () => keyAct(b.dataset.a, +b.dataset.id));
   }
   async function keyAct(act, id) {
     try {
-      if (act === 'del') { if (!await ask('删除这把 Key？')) return; await api('/api/settings/keys/' + id, { method: 'DELETE' }); }
-      else if (act === 'rotate') { if (!await ask('轮换后旧密钥立即失效，继续？')) return; const r = await api('/api/settings/keys/' + id + '/rotate', { method: 'POST' }); if (r.key || r.token) showNewKey(r); }
-      else if (act === 'toggle') {
-        const row = (await api('/api/settings/keys')).items.find(x => x.id === id);
-        await api('/api/settings/keys/' + id, { method: 'PATCH', body: { enabled: !(row && row.enabled !== false) } });
-      }
-      loadKeys();
+      const row = keyItems.find(x => x.id === id);
+      if (act === 'edit') return editKey(row);
+      if (act === 'del') { if (!await ask('删除后该 Key 立即失效，继续？')) return; await api('/api/settings/keys/' + id, { method: 'DELETE' }); }
+      else if (act === 'rotate') { if (!await ask('轮换后旧密钥立即失效，额度和限制保留，继续？')) return; const r = await api('/api/settings/keys/' + id + '/rotate', { method: 'POST' }); showNewKey(r.item); }
+      else if (act === 'toggle') await api('/api/settings/keys/' + id, { method: 'PATCH', body: { enabled: !row.enabled } });
+      await loadKeys();
     } catch (e) { toast(e.message, true); }
   }
-  function showNewKey(r) {
-    const raw = r.key || r.token || r.api_key || '';
-    modal(`<h3>新 Key（只显示一次）</h3><textarea readonly style="min-height:80px" id="nk">${esc(raw)}</textarea>
-      <div class="foot"><button class="btn" id="cp">复制</button><button class="btn primary" id="ok">关闭</button></div>`, m => {
-      $('#cp', m).onclick = async () => { try { await navigator.clipboard.writeText(raw); toast('已复制'); } catch (_) { toast('请手动复制', true); } };
-      $('#ok', m).onclick = () => m.remove();
+  function showNewKey(item) {
+    const raw = item.token;
+    modal(`<h3>保存 API Key</h3><p class="hint">完整密钥仅在此次创建或轮换后显示，请保存并交给对应中转站。遗失后可轮换。</p>
+      <label class="f">${esc(item.name || 'API Key')}</label><textarea readonly style="min-height:80px" id="nk">${esc(raw)}</textarea>
+      <label class="f">接入信息</label><textarea readonly style="min-height:150px">${esc(connectionInfo(raw))}</textarea>
+      <div class="foot"><button class="btn" id="cp">复制 Key</button><button class="btn" id="cpi">复制接入信息</button><button class="btn primary" id="ok">已保存，关闭</button></div>`, m => {
+      $('#cp', m).onclick = () => copyKeyText(raw); $('#cpi', m).onclick = () => copyKeyText(connectionInfo(raw)); $('#ok', m).onclick = () => m.remove();
     });
   }
-  if ($('#kadd')) $('#kadd').onclick = () => modal(`<h3>新建对外 Key</h3>
-    <label class="f">名称</label><input id="kn" value="default" />
-    <label class="f">总额度（空=不限）</label><input type="number" id="kq" min="0" />
-    <label class="f">日限（空=不限）</label><input type="number" id="kd" min="0" />
-    <label class="f">模型白名单（逗号分隔，空=全部）</label><input id="km" placeholder="muse-image,muse-video" />
-    <div class="foot"><button class="btn" id="cx">取消</button><button class="btn primary" id="ok">创建</button></div>`, m => {
-    $('#cx', m).onclick = () => m.remove();
-    $('#ok', m).onclick = async () => {
-      try {
-        const body = { name: $('#kn', m).value.trim() || 'default' };
-        const q = $('#kq', m).value; if (q !== '') body.quota = parseInt(q, 10);
-        const d = $('#kd', m).value; if (d !== '') body.daily_limit = parseInt(d, 10);
-        const models = $('#km', m).value.trim(); if (models) body.models_allow = models.split(/[,，\s]+/).filter(Boolean);
-        const r = await api('/api/settings/keys', { method: 'POST', body });
-        m.remove(); showNewKey(r); loadKeys();
-      } catch (e) { toast(e.message, true); }
-    };
-  });
+  function editKey(item = null) {
+    const value = item || {};
+    let expiry = '';
+    if (value.expires_at) { const d = new Date(value.expires_at); if (!isNaN(d.getTime())) expiry = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
+    modal(`<h3>${item ? '编辑 Key' : '新建对外 Key'}</h3>
+      <label class="f">名称（用于区分中转站）</label><input type="text" id="kn" maxlength="120" value="${esc(value.name || '')}" placeholder="例如：中转站 A" />
+      <label class="f">总调用次数（空=不限，0=禁止生成）</label><input type="number" id="kq" min="0" step="1" value="${value.quota_total == null || value.quota_total < 0 ? '' : value.quota_total}" />
+      <label class="f">每日调用次数（空=不限）</label><input type="number" id="kd" min="0" step="1" value="${value.daily_limit == null || value.daily_limit < 0 ? '' : value.daily_limit}" />
+      <label class="f">模型白名单（逗号分隔，空=全部）</label><input type="text" id="km" value="${esc((value.models_allow || []).join(','))}" placeholder="muse-spark,muse-image,muse-video" />
+      <label class="f">到期时间（本地时区，空=永不过期）</label><input type="datetime-local" id="ke" value="${esc(expiry)}" />
+      <div class="foot"><button class="btn" id="cx">取消</button><button class="btn primary" id="ok">${item ? '保存' : '创建'}</button></div>`, m => {
+      $('#cx', m).onclick = () => m.remove();
+      $('#ok', m).onclick = async () => {
+        const button = $('#ok', m);
+        if (![...m.querySelectorAll('input')].every(el => el.reportValidity())) return;
+        button.disabled = true;
+        try {
+          const q = $('#kq', m).value, d = $('#kd', m).value, e = $('#ke', m).value;
+          const body = { name: $('#kn', m).value.trim(), quota_total: q === '' ? null : Number(q), daily_limit: d === '' ? null : Number(d), models_allow: $('#km', m).value.trim().split(/[,，\s]+/).filter(Boolean), expires_at: e ? new Date(e).toISOString() : null };
+          const r = await api('/api/settings/keys' + (item ? '/' + item.id : ''), { method: item ? 'PATCH' : 'POST', body });
+          m.remove(); if (!item) showNewKey(r.item); else toast('已保存'); await loadKeys();
+        } catch (e) { toast(e.message, true); button.disabled = false; }
+      };
+    });
+  }
+  $('#kadd').onclick = () => editKey();
 
   $('#tst').onclick = async () => {
     try {
@@ -1582,21 +1650,6 @@ async function pageSettings() {
     } catch (e) { $('#ptestres').textContent = ''; toast(e.message, true); }
   };
 
-  if ($('#kcopy')) $('#kcopy').onclick = async () => {
-    const v = $('#apikey').value || '';
-    if (!v) return toast('还没有 Key，点「重新生成」', true);
-    try { await navigator.clipboard.writeText(v); toast('已复制 API Key'); }
-    catch (_) { $('#apikey').select(); document.execCommand('copy'); toast('已复制'); }
-  };
-  if ($('#krot')) $('#krot').onclick = async () => {
-    if (!await ask('重新生成后旧 Key 立即失效，确定？')) return;
-    try {
-      const r = await api('/api/settings/outbound-key/regenerate', { method: 'POST', body: {} });
-      $('#apikey').value = r.token || '';
-      toast('已生成新的 API Key');
-    } catch (e) { toast(e.message, true); }
-  };
-
   $('#save').onclick = async () => {
     const body = {
       public_base: $('#public_base').value.trim(),
@@ -1609,7 +1662,12 @@ async function pageSettings() {
       connect_timeout_sec: parseFloat($('#connect_timeout_sec').value || '10'),
       request_timeout_sec: parseFloat($('#request_timeout_sec').value || '120'),
       stream_idle_timeout_sec: parseFloat($('#stream_idle_timeout_sec').value || '60'),
-      max_concurrency: parseInt($('#max_concurrency').value || '32', 10),
+      max_concurrency: parseInt($('#max_concurrency').value || '8', 10),
+      per_key_concurrency: parseInt($('#per_key_concurrency').value || '8', 10),
+      chat_concurrency: parseInt($('#chat_concurrency').value || '8', 10),
+      image_concurrency: parseInt($('#image_concurrency').value || '8', 10),
+      video_concurrency: parseInt($('#video_concurrency').value || '8', 10),
+      generation_queue_capacity: parseInt($('#generation_queue_capacity').value || '0', 10),
       record_keep_days: parseInt($('#record_keep_days').value || '30', 10),
       media_auth_required: $('#media_auth_required').value === 'true',
       rewrite_media_urls: $('#rewrite_media_urls').value === 'true',
@@ -1636,7 +1694,7 @@ async function pageSettings() {
       acct_408_disable_streak: parseInt($('#acct_408_disable_streak').value || '3', 10),
       acct_cooldown_cap_min: parseInt($('#acct_cooldown_cap_min').value || '30', 10),
       acct_403_stop_hours: parseInt($('#acct_403_stop_hours').value || '24', 10),
-      proxies: ($('#proxies') && $('#proxies').value) || '',
+      ...(s.legacy_modules_enabled && $('#proxies')?.value.trim() ? { proxies: $('#proxies').value.trim() } : {}),
       result_mode: ($('#result_mode') && $('#result_mode').value) || 'direct',
     };
     const pwd = $('#admin_password').value;
@@ -2696,5 +2754,10 @@ async function pageCards() {
 async function pageSubs() { location.hash = '#refills'; }
 
 
-const PAGES = { overview: pageOverview, generate: pageGenerate, chat: pageChat, records: pageRecords, accounts: pageAccounts, cards: pageCards, refills: pageRefills, settings: pageSettings, subs: pageSubs };
-api('/api/me').then(route).catch(() => {});
+const PAGES = { overview: pageOverview, generate: pageGenerate, chat: pageChat, records: pageRecords, accounts: pageAccounts, proxies: pageProxies, groups: pageGroups, cards: pageCards, refills: pageRefills, settings: pageSettings, subs: pageSubs };
+api('/api/me').then(async () => {
+  const settings = await api('/api/settings');
+  legacyModulesEnabled = !!(settings.config || settings).legacy_modules_enabled;
+  document.querySelectorAll('[data-page="cards"], [data-page="refills"]').forEach(el => { el.style.display = legacyModulesEnabled ? '' : 'none'; });
+  route();
+}).catch(() => {});

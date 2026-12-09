@@ -14,7 +14,7 @@ _PROXY_SCHEMES = ("http", "https", "socks4", "socks4a", "socks5", "socks5h")
 _PROXY_PREFIXES = tuple(f"{name}://" for name in _PROXY_SCHEMES)
 _SCHEME_ALIAS = {
     "http": "http",
-    "https": "http",  # CONNECT-style HTTP proxy
+    "https": "https",  # TLS to the proxy; never downgrade to plaintext
     "socks4": "socks5",
     "socks4a": "socks5h",
     "socks5": "socks5",
@@ -152,7 +152,7 @@ def parse_proxy_string(entry: str | None) -> dict | None:
             raise ValueError("Proxy URL is missing a host")
         port = parsed.port
         if port is None:
-            port = 1080 if scheme.startswith("socks") else 80
+            port = 1080 if scheme.startswith("socks") else (443 if scheme == "https" else 80)
         host_fmt = format_proxy_host(host)
         out = {"server": f"{scheme}://{host_fmt}:{_validate_port(port)}"}
         # Decode userinfo once; callers must not quote again into server.
@@ -290,7 +290,7 @@ def normalize_proxy_dict(proxy: dict | None) -> dict | None:
 def request_proxies(proxy: dict | None) -> dict:
     proxy = normalize_proxy_dict(proxy)
     if not proxy:
-        return {}
+        return {"proxies": {"http": "", "https": "", "all": ""}}
     parsed = urlsplit(proxy["server"])
     host = parsed.hostname or ""
     port = parsed.port
@@ -305,16 +305,16 @@ def request_proxies(proxy: dict | None) -> dict:
             + quote(str(proxy.get("password") or ""), safe="")
             + "@"
         )
-    # requests expects an HTTP proxy URL for both http/https targets.
-    url = f"http://{auth}{netloc}"
+    # Preserve TLS to HTTPS proxies for both HTTP and HTTPS destinations.
+    url = f"{parsed.scheme}://{auth}{netloc}"
     return {"proxies": {"http": url, "https": url}}
 
 
 @contextmanager
 def request_proxy_context(proxy: dict | None):
-    """requests uses its native HTTP path or a short-lived local SOCKS adapter."""
+    """HTTPS proxy TLS is verified even when the target itself is plain HTTP."""
     proxy = normalize_proxy_dict(proxy)
-    if proxy and urlsplit(proxy["server"]).scheme in ("socks5", "socks5h"):
+    if proxy and urlsplit(proxy["server"]).scheme in ("https", "socks5", "socks5h"):
         relay = HTTPProxyRelay(proxy)
         try:
             yield {"proxies": {"http": relay.url, "https": relay.url}}
@@ -379,6 +379,9 @@ class _RelayHandler(socketserver.BaseRequestHandler):
                     upstream.sendall(b"\r\n".join([request_line, *headers]) + b"\r\n\r\n")
             else:
                 upstream = socket.create_connection(relay.address, timeout=15)
+                if relay.scheme == "https":
+                    import ssl
+                    upstream = ssl.create_default_context().wrap_socket(upstream, server_hostname=relay.address[0])
                 if not relay.track(upstream):
                     return
                 if relay.authorization:
@@ -389,7 +392,10 @@ class _RelayHandler(socketserver.BaseRequestHandler):
             client.settimeout(30)
             upstream.settimeout(30)
             while not relay.closed:
-                readable, _, _ = select.select([client, upstream], [], [], 1)
+                if hasattr(upstream, 'pending') and upstream.pending():
+                    readable = [upstream]
+                else:
+                    readable, _, _ = select.select([client, upstream], [], [], 1)
                 for source in readable:
                     data = source.recv(65536)
                     if not data:

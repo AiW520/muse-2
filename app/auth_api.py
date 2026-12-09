@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from typing import Any
+import asyncio
 
-from fastapi import Header, HTTPException, Request
+from fastapi import Depends, Header, HTTPException, Request
+from fastapi.routing import APIRoute
 
 from app import api_keys, console_tokens
 from app.config import get_settings
@@ -79,7 +81,7 @@ def _accept_bearer(authorization: str | None) -> tuple[str, str, dict[str, Any] 
 
     row = api_keys.lookup_by_token(token)
     if row:
-        api_keys.assert_key_usable(row, model=None)
+        api_keys.assert_key_usable(row, check_quota=False)
         return token, "user", row
 
     env_keys = settings.outbound_keys()
@@ -154,3 +156,79 @@ def maybe_check_model(request: Request, model: str | None) -> None:
     row = getattr(request.state, "key_row", None)
     if row and model:
         api_keys.check_model_allowed(row, model)
+
+
+def reserve_generation(request: Request) -> None:
+    if getattr(request.state, "charge_key", False):
+        day = api_keys.reserve_call(request.state.key_id, request.state.api_key, request.state.generation_model)
+        request.state.key_reservation = (request.state.key_id, day)
+
+
+async def _prepare_generation_key(request: Request, key: str = Depends(require_bearer_key)) -> str:
+    path = request.url.path
+    if path.endswith('/chat/completions'):
+        default, allowed = 'muse-spark', {'muse-spark', 'gpt-4o-mini'}
+    elif '/images/' in path:
+        default, allowed = 'muse-image', {'muse-image'}
+    else:
+        default, allowed = 'muse-video', {'muse-video'}
+    try:
+        if path.endswith('/images/edits') and 'multipart/form-data' in request.headers.get('content-type', ''):
+            from app.muse_engine.engine import MAX_REFERENCE_IMAGES
+            body = await request.form(max_files=MAX_REFERENCE_IMAGES, max_fields=40)
+        else:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError('JSON object required')
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise openai_http_error(400, 'Invalid JSON body', code='invalid_request') from exc
+    model = body.get('model') or default
+    if not isinstance(model, str) or model not in allowed:
+        raise openai_http_error(400, 'Model not supported by this endpoint', code='invalid_model')
+    maybe_check_model(request, model)
+    request.state.generation_model = model
+    from app.request_context import current, Identity, principal
+    current.set(Identity(principal(request), 'chat' if model in ('muse-spark','gpt-4o-mini') else 'image' if model=='muse-image' else 'video'))
+    return key
+
+
+def require_generation_key(request: Request, key: str = Depends(_prepare_generation_key)) -> str:
+    # FastAPI runs synchronous dependencies in its bounded thread pool. A Key
+    # row lock / SQLite writer must not stall every request on the event loop.
+    # Identity stays in the async preparation dependency's request context.
+    # Idempotent image tasks reserve only after the existing-task lookup.
+    if not request.url.path.endswith('/images/tasks'):
+        reserve_generation(request)
+    return key
+
+
+class KeyAccountingRoute(APIRoute):
+    """Finalize admission before streaming starts; accepted streams/tasks count once."""
+    def get_route_handler(self):
+        original = super().get_route_handler()
+
+        async def handler(request: Request):
+            from app.request_context import current
+            context_token = current.set(None)
+            try:
+                try:
+                    response = await original(request)
+                except Exception as exc:
+                    status = getattr(exc, 'status_code', 500)
+                    await asyncio.to_thread(self._refund, request, status)
+                    raise
+                if response.status_code >= 400:
+                    await asyncio.to_thread(self._refund, request, response.status_code)
+                return response
+            finally:
+                current.reset(context_token)
+
+        return handler
+
+    @staticmethod
+    def _refund(request: Request, status: int) -> None:
+        reservation = getattr(request.state, 'key_reservation', None)
+        if reservation and status >= 400:
+            if status < 500 or not get_settings().charge_on_upstream_error:
+                api_keys.refund_call(*reservation)
+                request.state.key_reservation = None

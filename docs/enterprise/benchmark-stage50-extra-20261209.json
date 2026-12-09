@@ -1,0 +1,277 @@
+{
+  "scope": "OFFLINE ASGI + database API Keys + scheduler + HTTP mock. No Muse requests.",
+  "results": [
+    {
+      "clients": 1000,
+      "rounds": 1,
+      "requests": 1000,
+      "execution_capacity": 50,
+      "mock_accounts": 50,
+      "queue_capacity": 100,
+      "key_count": 1,
+      "auth": "database_api_key",
+      "mock_delay_ms": 1000.0,
+      "elapsed_sec": 7.645,
+      "throughput_requests_sec": 130.8,
+      "successful_requests_sec": 32.7,
+      "status_counts": {
+        "429": 750,
+        "200": 250
+      },
+      "error_codes": {
+        "queue_full": 750
+      },
+      "error_rate": 0.75,
+      "latency_ms": {
+        "p50": 4506.27,
+        "p95": 6518.43,
+        "p99": 7430.01
+      },
+      "success_latency_ms": {
+        "p50": 5291.32,
+        "p95": 7402.01,
+        "p99": 7491.51
+      },
+      "queue_wait_ms": {
+        "p50": 1946.89,
+        "p95": 2349.75,
+        "p99": 2418.29
+      },
+      "account_wait_ms": {
+        "p50": 53.75,
+        "p95": 170.89,
+        "p99": 194.54
+      },
+      "event_loop_lag_ms": {
+        "p50": 0.4,
+        "p95": 1.24,
+        "max": 570.28
+      },
+      "peak_queued": 100,
+      "key_calls_charged": 250,
+      "account_calls": 250,
+      "upstream_calls": 250,
+      "invariants": {
+        "accounts_serial": true,
+        "capacity_respected": true,
+        "queue_bounded": true,
+        "no_duplicate_execution": true,
+        "responses_match_requests": true,
+        "accounting_matches_success": true,
+        "fully_drained": true,
+        "only_expected_responses": true
+      },
+      "passed": true,
+      "peak_active_accounts": 50,
+      "peak_threads": 262,
+      "process_peak_rss_mib": 152.33,
+      "cpu_seconds": 6.586,
+      "cpu_average_one_core_percent": 86.1,
+      "database": "postgresql",
+      "coordination": "redis",
+      "case": "postgres_overload"
+    },
+    {
+      "clients": 1000,
+      "rounds": 1,
+      "requests": 1000,
+      "execution_capacity": 50,
+      "mock_accounts": 50,
+      "queue_capacity": 1000,
+      "key_count": 10,
+      "auth": "database_api_key",
+      "mock_delay_ms": 500.0,
+      "elapsed_sec": 13.453,
+      "throughput_requests_sec": 74.33,
+      "successful_requests_sec": 74.33,
+      "status_counts": {
+        "200": 1000
+      },
+      "error_codes": {},
+      "error_rate": 0.0,
+      "latency_ms": {
+        "p50": 8098.82,
+        "p95": 12762.52,
+        "p99": 13124.78
+      },
+      "success_latency_ms": {
+        "p50": 8098.81,
+        "p95": 12762.51,
+        "p99": 13124.77
+      },
+      "queue_wait_ms": {
+        "p50": 4462.08,
+        "p95": 7284.68,
+        "p99": 7517.11
+      },
+      "account_wait_ms": {
+        "p50": 7.94,
+        "p95": 129.91,
+        "p99": 168.97
+      },
+      "event_loop_lag_ms": {
+        "p50": 0.31,
+        "p95": 1.79,
+        "max": 319.24
+      },
+      "peak_queued": 722,
+      "key_calls_charged": 1000,
+      "account_calls": 1000,
+      "upstream_calls": 1000,
+      "invariants": {
+        "accounts_serial": true,
+        "capacity_respected": true,
+        "queue_bounded": true,
+        "no_duplicate_execution": true,
+        "responses_match_requests": true,
+        "accounting_matches_success": true,
+        "fully_drained": true,
+        "only_expected_responses": true
+      },
+      "passed": true,
+      "peak_active_accounts": 50,
+      "peak_threads": 262,
+      "process_peak_rss_mib": 151.56,
+      "cpu_seconds": 10.542,
+      "cpu_average_one_core_percent": 78.4,
+      "database": "postgresql",
+      "coordination": "redis",
+      "case": "postgres_multi_key"
+    },
+    {
+      "clients": 500,
+      "rounds": 6,
+      "requests": 3000,
+      "execution_capacity": 50,
+      "mock_accounts": 50,
+      "queue_capacity": 1000,
+      "key_count": 1,
+      "auth": "database_api_key",
+      "mock_delay_ms": 1000.0,
+      "elapsed_sec": 71.682,
+      "throughput_requests_sec": 41.85,
+      "successful_requests_sec": 41.85,
+      "status_counts": {
+        "200": 3000
+      },
+      "error_codes": {},
+      "error_rate": 0.0,
+      "latency_ms": {
+        "p50": 6749.28,
+        "p95": 11517.9,
+        "p99": 11908.51
+      },
+      "success_latency_ms": {
+        "p50": 6749.27,
+        "p95": 11517.89,
+        "p99": 11908.48
+      },
+      "queue_wait_ms": {
+        "p50": 4099.98,
+        "p95": 8557.44,
+        "p99": 8784.57
+      },
+      "account_wait_ms": {
+        "p50": 16.62,
+        "p95": 96.76,
+        "p99": 158.2
+      },
+      "event_loop_lag_ms": {
+        "p50": 0.6,
+        "p95": 1.13,
+        "max": 479.27
+      },
+      "peak_queued": 448,
+      "key_calls_charged": 3000,
+      "account_calls": 3000,
+      "upstream_calls": 3000,
+      "invariants": {
+        "accounts_serial": true,
+        "capacity_respected": true,
+        "queue_bounded": true,
+        "no_duplicate_execution": true,
+        "responses_match_requests": true,
+        "accounting_matches_success": true,
+        "fully_drained": true,
+        "only_expected_responses": true
+      },
+      "passed": true,
+      "peak_active_accounts": 50,
+      "peak_threads": 262,
+      "process_peak_rss_mib": 134.41,
+      "cpu_seconds": 32.905,
+      "cpu_average_one_core_percent": 45.9,
+      "database": "postgresql",
+      "coordination": "redis",
+      "case": "postgres_repeated_waves"
+    },
+    {
+      "clients": 1000,
+      "rounds": 1,
+      "requests": 1000,
+      "execution_capacity": 50,
+      "mock_accounts": 50,
+      "queue_capacity": 1000,
+      "key_count": 1,
+      "auth": "database_api_key",
+      "mock_delay_ms": 500.0,
+      "elapsed_sec": 14.336,
+      "throughput_requests_sec": 69.75,
+      "successful_requests_sec": 69.75,
+      "status_counts": {
+        "200": 1000
+      },
+      "error_codes": {},
+      "error_rate": 0.0,
+      "latency_ms": {
+        "p50": 8901.09,
+        "p95": 13633.64,
+        "p99": 14085.95
+      },
+      "success_latency_ms": {
+        "p50": 8901.08,
+        "p95": 13633.63,
+        "p99": 14085.94
+      },
+      "queue_wait_ms": {
+        "p50": 4084.21,
+        "p95": 6729.41,
+        "p99": 6886.41
+      },
+      "account_wait_ms": {
+        "p50": 13.92,
+        "p95": 100.13,
+        "p99": 124.8
+      },
+      "event_loop_lag_ms": {
+        "p50": 0.5,
+        "p95": 48.7,
+        "max": 250.41
+      },
+      "peak_queued": 634,
+      "key_calls_charged": 1000,
+      "account_calls": 1000,
+      "upstream_calls": 1000,
+      "invariants": {
+        "accounts_serial": true,
+        "capacity_respected": true,
+        "queue_bounded": true,
+        "no_duplicate_execution": true,
+        "responses_match_requests": true,
+        "accounting_matches_success": true,
+        "fully_drained": true,
+        "only_expected_responses": true
+      },
+      "passed": true,
+      "peak_active_accounts": 50,
+      "peak_threads": 158,
+      "process_peak_rss_mib": 136.28,
+      "cpu_seconds": 45.305,
+      "cpu_average_one_core_percent": 316.0,
+      "database": "sqlite",
+      "coordination": "local",
+      "case": "sqlite_50"
+    }
+  ],
+  "complete": true
+}

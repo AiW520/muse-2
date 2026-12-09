@@ -10,7 +10,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.config import get_settings
-from app.db import get_db
+from app.db import get_db, begin_write, lock_row_sql
 
 TZ = ZoneInfo("Asia/Shanghai")
 
@@ -87,6 +87,11 @@ def row_to_public(row: Any, *, include_secret: str | None = None) -> dict[str, A
 
 def list_keys() -> list[dict[str, Any]]:
     with get_db() as conn:
+        today = _today()
+        conn.execute(
+            "UPDATE api_keys SET daily_used=0, daily_reset_on=? "
+            "WHERE COALESCE(daily_reset_on, '') != ?", (today, today),
+        )
         rows = conn.execute(
             "SELECT * FROM api_keys WHERE kind='user' ORDER BY id DESC"
         ).fetchall()
@@ -120,7 +125,7 @@ def create_key(
                 name, token_hash, token_prefix, kind, enabled,
                 quota_total, quota_used, daily_limit, daily_used, daily_reset_on,
                 models_allow, expires_at
-            ) VALUES (?,?,?,?,?,?,0,?,0,?,?,?)
+            ) VALUES (?,?,?,?,?,?,0,?,0,?,?,?) RETURNING id
             """,
             (
                 (name or "").strip()[:120],
@@ -135,7 +140,7 @@ def create_key(
                 expires_at,
             ),
         )
-        kid = int(cur.lastrowid)
+        kid = int(cur.fetchone()[0])
         row = conn.execute("SELECT * FROM api_keys WHERE id=?", (kid,)).fetchone()
     return row_to_public(row, include_secret=token)
 
@@ -166,7 +171,7 @@ def update_key(key_id: int, **fields: Any) -> dict[str, Any] | None:
         vals.append(v)
     if not sets:
         return get_key(key_id)
-    sets.append("updated_at=datetime('now')")
+    sets.append("updated_at=CURRENT_TIMESTAMP")
     vals.append(key_id)
     with get_db() as conn:
         cur = conn.execute(
@@ -186,7 +191,7 @@ def rotate_key(key_id: int) -> dict[str, Any] | None:
     with get_db() as conn:
         cur = conn.execute(
             """
-            UPDATE api_keys SET token_hash=?, token_prefix=?, updated_at=datetime('now')
+            UPDATE api_keys SET token_hash=?, token_prefix=?, updated_at=CURRENT_TIMESTAMP
             WHERE id=? AND kind='user'
             """,
             (th, prefix, key_id),
@@ -211,15 +216,15 @@ def _ensure_daily(row: dict[str, Any]) -> dict[str, Any]:
         with get_db() as conn:
             conn.execute(
                 """
-                UPDATE api_keys SET daily_used=0, daily_reset_on=?, updated_at=datetime('now')
-                WHERE id=?
+                UPDATE api_keys SET daily_used=0, daily_reset_on=?, updated_at=CURRENT_TIMESTAMP
+                WHERE id=? AND COALESCE(daily_reset_on, '') != ?
                 """,
-                (today, row["id"]),
+                (today, row["id"], today),
             )
             fresh = conn.execute(
                 "SELECT * FROM api_keys WHERE id=?", (row["id"],)
             ).fetchone()
-        return dict(fresh)
+        return dict(fresh) if fresh else row
     return row
 
 
@@ -234,7 +239,7 @@ def lookup_by_token(token: str) -> dict[str, Any] | None:
     return _ensure_daily(dict(row))
 
 
-def assert_key_usable(row: dict[str, Any], *, model: str | None = None) -> None:
+def assert_key_usable(row: dict[str, Any], *, model: str | None = None, check_quota: bool = True) -> None:
     """Raise openai-shaped errors via callers — return reason codes here as ValueError with code."""
     from app.auth_api import openai_http_error
 
@@ -253,6 +258,11 @@ def assert_key_usable(row: dict[str, Any], *, model: str | None = None) -> None:
             from fastapi import HTTPException
             if isinstance(exc, HTTPException):
                 raise
+            raise openai_http_error(403, "Invalid key expiry", code="key_expired") from exc
+
+    if not check_quota:
+        check_model_allowed(row, model)
+        return
 
     qt = row.get("quota_total")
     if qt is not None and int(qt) >= 0:
@@ -315,8 +325,8 @@ def charge_key(key_id: int, *, amount: int = 1) -> None:
             UPDATE api_keys SET
               quota_used = quota_used + ?,
               daily_used = daily_used + ?,
-              last_used_at = datetime('now'),
-              updated_at = datetime('now')
+              last_used_at = CURRENT_TIMESTAMP,
+              updated_at = CURRENT_TIMESTAMP
             WHERE id=?
             """,
             (amount, amount, key_id),
@@ -326,6 +336,47 @@ def charge_key(key_id: int, *, amount: int = 1) -> None:
 def touch_last_used(key_id: int) -> None:
     with get_db() as conn:
         conn.execute(
-            "UPDATE api_keys SET last_used_at=datetime('now') WHERE id=?",
+            "UPDATE api_keys SET last_used_at=CURRENT_TIMESTAMP WHERE id=?",
             (key_id,),
+        )
+
+
+def reserve_call(key_id: int, token: str, model: str) -> str:
+    """Atomically validate and reserve one call; return its Shanghai accounting date."""
+    from app.auth_api import openai_http_error
+
+    today = _today()
+    # get_settings() may borrow a DB connection. Resolve the pepper before
+    # holding a transaction/row lock, otherwise concurrent reservations can
+    # occupy every pool slot and deadlock waiting for a second connection.
+    token_hash = hash_token(token)
+    with get_db() as conn:
+        begin_write(conn)
+        conn.execute(
+            "UPDATE api_keys SET daily_used=0, daily_reset_on=? "
+            "WHERE id=? AND COALESCE(daily_reset_on, '') != ?",
+            (today, key_id, today),
+        )
+        row = conn.execute(
+            lock_row_sql("SELECT * FROM api_keys WHERE id=? AND token_hash=? AND kind='user'"),
+            (key_id, token_hash),
+        ).fetchone()
+        if row is None:
+            raise openai_http_error(401, "Invalid API key", code="invalid_api_key")
+        assert_key_usable(dict(row), model=model)
+        conn.execute(
+            "UPDATE api_keys SET quota_used=quota_used+1, daily_used=daily_used+1, "
+            "last_used_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (key_id,),
+        )
+    return today
+
+
+def refund_call(key_id: int, day: str) -> None:
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE api_keys SET quota_used=CASE WHEN quota_used>0 THEN quota_used-1 ELSE 0 END, "
+            "daily_used=CASE WHEN daily_reset_on=? AND daily_used>0 THEN daily_used-1 ELSE daily_used END, "
+            "updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (day, key_id),
         )

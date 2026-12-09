@@ -335,7 +335,8 @@ class ProtocolEngine:
             note("stream_send_start", node_id=node_id, marker=marker)
             sent = await client.request("POST", "/chat/stream", body, 60)
             if sent.status != 200:
-                raise MuseGenerationError(f"chat.stream HTTP {sent.status}")
+                from app.upstream_errors import UpstreamHTTPError
+                raise UpstreamHTTPError(sent.status, 60 if sent.status == 429 else None)
             try:
                 ack_payload = sent.json()
             except Exception:
@@ -356,7 +357,6 @@ class ProtocolEngine:
             candidates: list[dict] = []
             done: dict | None = None
             done_at: float | None = None
-            presentation_ready = False
             scan_offset = 0
             if pooled:
                 local_sub_id = None
@@ -408,6 +408,10 @@ class ProtocolEngine:
                         continue
                     device_id = _payload_device_id(payload)
                     ours = device_id == node_id
+                    # Both cold subscribe and pooled connections replay old events.
+                    # Media, completion and text must all belong to this request.
+                    if not ours:
+                        continue
                     if name == "delta.text_append":
                         if not ours:
                             continue
@@ -419,16 +423,17 @@ class ProtocolEngine:
                             text_parts.append(delta)
                             if expect is None:
                                 pending_deltas.append(delta)
-                    if name in (
-                        "delta.presentation",
-                        "delta.message_done",
-                        "delta.tool_done",
-                        "delta.placeholder",
-                    ):
+                    if name in ("delta.presentation", "delta.message_done"):
                         before = len(candidates)
-                        _media_candidates(payload, candidates)
+                        # Completion can contain an entire historical transcript.
+                        # Only explicit output resources/presentations are results;
+                        # tool inputs, placeholders and transcript assets are not.
+                        outputs = payload if name == "delta.presentation" else {
+                            "resources": payload.get("resources", []),
+                            "presentations": payload.get("presentations", []),
+                        }
+                        _media_candidates(outputs, candidates)
                         if name == "delta.presentation" and len(candidates) > before:
-                            presentation_ready = True
                             if "first_event" not in client.timings:
                                 client._mark("first_event")
                                 note("first_event", node_id=node_id, kind="presentation")
@@ -436,13 +441,13 @@ class ProtocolEngine:
                         status = payload.get("status")
                         if ours and status not in (None, "completed"):
                             raise MuseGenerationError(f"Muse generation failed: {status}")
-                        if ours or (expect is not None and (presentation_ready or candidates)):
-                            if status in (None, "completed") or not ours:
-                                done = payload
+                        if status in (None, "completed"):
+                            done = payload
+                            if done_at is None:
                                 done_at = time.monotonic()
-                                note("message_done", node_id=node_id, ours=ours)
-                                if on_progress:
-                                    on_progress(85)
+                            note("message_done", node_id=node_id, ours=True)
+                            if on_progress:
+                                on_progress(85)
                     if name == "delta.message_removed" and ours:
                         raise MuseGenerationError("Muse removed the generation before completion")
 
@@ -477,7 +482,7 @@ class ProtocolEngine:
                         for c in candidates
                         if _resource_kind(c["resource"]) == expect
                     ]
-                    if matching and (presentation_ready or done is not None):
+                    if matching and done is not None:
                         resource = matching[-1]
                         log("检测到成品，通过 fs.read 取回")
                         client._mark("generation_done")
@@ -496,7 +501,7 @@ class ProtocolEngine:
                         }
                         return
                     if done is not None and done_at is not None and time.monotonic() - done_at >= 12:
-                        raise MuseGenerationError(f"生成完成但未收到 {expect} 成品")
+                        raise MuseGenerationError(f"上游已完成本次请求，但未提供可确认属于本次请求的 {expect} 成品")
             raise MuseGenerationError("纯协议生成超时，未收到完整结果")
         except asyncio.TimeoutError:
             raise MuseGenerationError("纯协议上游请求超时") from None

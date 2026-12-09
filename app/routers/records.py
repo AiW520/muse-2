@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -214,8 +215,8 @@ async def list_records(
             args.extend(types)
     else:
         # 生成记录只看生图 / 生视频，对话另算
-        where.append("ifnull(api_type,'') != 'chat'")
-        where.append("ifnull(path,'') NOT LIKE '%/chat/completions%'")
+        where.append("COALESCE(api_type,'') != 'chat'")
+        where.append("COALESCE(path,'') NOT LIKE '%/chat/completions%'")
     if source.strip():
         where.append("source = ?")
         args.append(source.strip())
@@ -223,9 +224,9 @@ async def list_records(
         like = f"%{q.strip()}%"
         where.append(
             "("
-            "CAST(id AS TEXT) LIKE ? OR ifnull(path,'') LIKE ? OR ifnull(model,'') LIKE ? "
-            "OR ifnull(prompt_preview,'') LIKE ? OR ifnull(key_prefix,'') LIKE ? "
-            "OR ifnull(error,'') LIKE ? OR ifnull(upstream_task_id,'') LIKE ?"
+            "CAST(id AS TEXT) LIKE ? OR COALESCE(path,'') LIKE ? OR COALESCE(model,'') LIKE ? "
+            "OR COALESCE(prompt_preview,'') LIKE ? OR COALESCE(key_prefix,'') LIKE ? "
+            "OR COALESCE(error,'') LIKE ? OR COALESCE(upstream_task_id,'') LIKE ?"
             ")"
         )
         args.extend([like] * 7)
@@ -287,7 +288,7 @@ async def delete_records(body: DeleteBody, request: Request):
     extra = ""
     extra_args: list[Any] = []
     if (body.exclude_api_type or "").strip():
-        extra = " AND ifnull(api_type,'') != ?"
+        extra = " AND COALESCE(api_type,'') != ?"
         extra_args.append(body.exclude_api_type.strip())
     with get_db() as conn:
         if body.mode == "failed":
@@ -300,10 +301,10 @@ async def delete_records(body: DeleteBody, request: Request):
             cur = conn.execute(
                 f"""
                 DELETE FROM call_logs
-                WHERE created_at < datetime('now', ?)
+                WHERE created_at < ?
                 {skip}{extra}
                 """,
-                (f"-{days} days", *extra_args),
+                ((datetime.now(timezone.utc)-timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S'), *extra_args),
             )
         elif body.mode == "ids":
             ids = [int(x) for x in (body.ids or []) if int(x) > 0]

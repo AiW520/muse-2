@@ -17,6 +17,11 @@ ALLOWED = {
     "request_timeout_sec",
     "stream_idle_timeout_sec",
     "max_concurrency",
+    "per_key_concurrency",
+    "chat_concurrency",
+    "image_concurrency",
+    "video_concurrency",
+    "generation_queue_capacity",
     "media_auth_required",
     "rewrite_media_urls",
     "console_generate_enabled",
@@ -54,6 +59,8 @@ ALLOWED = {
     "queue_wait_sec",
 }
 
+SENSITIVE = {'admin_password', 'proxies', 'upstream_api_key'}
+
 
 def load_overrides() -> dict[str, Any]:
     with get_db() as conn:
@@ -64,6 +71,12 @@ def load_overrides() -> dict[str, Any]:
             out[r["key"]] = json.loads(r["value"])
         except json.JSONDecodeError:
             out[r["key"]] = r["value"]
+        if r['key'] in SENSITIVE and isinstance(out[r['key']], dict) and 'encrypted' in out[r['key']]:
+            from app.credentials import decrypt_dict
+            secret = decrypt_dict(out[r['key']]['encrypted'])
+            if 'value' not in secret:
+                raise RuntimeError('无法解密敏感系统设置，请检查原加密密钥')
+            out[r['key']] = secret['value']
     return out
 
 
@@ -75,9 +88,12 @@ def set_overrides(patch: dict[str, Any]) -> dict[str, Any]:
             if v is None:
                 conn.execute("DELETE FROM app_settings WHERE key=?", (k,))
                 continue
+            if k in SENSITIVE:
+                from app.credentials import encrypt_dict
+                v = {'encrypted': encrypt_dict({'value': v})}
             conn.execute(
-                "INSERT INTO app_settings(key, value, updated_at) VALUES(?,?,datetime('now')) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=datetime('now')",
+                "INSERT INTO app_settings(key, value, updated_at) VALUES(?,?,CURRENT_TIMESTAMP) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
                 (k, json.dumps(v)),
             )
     reload_settings()

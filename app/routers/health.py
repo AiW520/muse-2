@@ -1,34 +1,38 @@
-"""Health / readiness endpoints (no auth)."""
-
-from __future__ import annotations
-
+"""Liveness is process-only; readiness checks storage and admission dependencies."""
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 
 from app import __version__
-from app.config import get_settings
-from app.db import db_path
+from app.config import _base_settings
+from app.db import get_db, is_postgres
 
-router = APIRouter(tags=["health"])
-
-
-@router.get("/healthz")
-def healthz() -> dict:
-    settings = get_settings()
-    path = db_path()
-    return {
-        "ok": True,
-        "service": "muse-proxy",
-        "version": __version__,
-        "db": str(path.name),
-        "engine_backend": str(getattr(settings, "engine_backend", "local") or "local").strip().lower(),
-        "upstream": "",  # P5: always empty
-        "outbound_keys_configured": bool(settings.outbound_keys()),
-        "upstream_key_configured": False,
-    }
+router = APIRouter(tags=['health'])
 
 
-@router.get("/readyz")
-def readyz() -> dict:
-    path = db_path()
-    ready = path.exists()
-    return {"ok": ready, "db_exists": ready}
+@router.get('/healthz')
+def healthz():
+    settings = _base_settings()
+    return {'ok': True, 'service': 'muse-proxy', 'version': __version__,
+            'database_backend': 'postgresql' if is_postgres() else 'sqlite',
+            'engine_backend': settings.engine_backend}
+
+
+@router.get('/readyz')
+def readyz():
+    from app.muse_engine.scheduler import scheduler
+    database_ok, redis_ok = False, True
+    try:
+        with get_db() as conn:
+            database_ok = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '13'
+    except Exception:
+        pass  # Public endpoint never exposes connection URLs, credentials or SQL.
+    if _base_settings().redis_url:
+        redis_ok = scheduler.coordinator is not None
+        if redis_ok:
+            try: scheduler.coordinator.check()
+            except Exception: redis_ok = False
+    accepting = scheduler.snapshot()['accepting']
+    ready = database_ok and redis_ok and accepting
+    return JSONResponse(status_code=200 if ready else 503,
+                        content={'ok': ready, 'database_ok': database_ok,
+                                 'coordination_ok': redis_ok, 'accepting': accepting})

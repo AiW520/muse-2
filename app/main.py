@@ -10,18 +10,13 @@ from starlette.middleware.sessions import SessionMiddleware
 from app import __version__
 from app.config import STATIC_DIR, get_settings
 from app.db import init_db
-from app.routers import accounts, admin_auth, cards, generate, health, overview, r2, records, refills, subs, v1
+from app.routers import accounts, admin_auth, generate, health, overview, r2, records, v1, network
 from app.routers import settings as settings_router
 
 settings = get_settings()
-init_db()
-
-# clear persisted dual-run UPSTREAM overrides (P5)
-try:
-    from app.runtime_settings import set_overrides
-    set_overrides({"upstream_base_url": "", "upstream_api_key": ""})
-except Exception:
-    pass
+from app.security import validate_startup_security
+validate_startup_security(settings)
+_instance_lock = None
 
 app = FastAPI(
     title="muse-proxy",
@@ -46,30 +41,87 @@ app.include_router(v1.router)
 app.include_router(generate.router, prefix="/api")
 app.include_router(records.router, prefix="/api")
 app.include_router(settings_router.router, prefix="/api")
+app.include_router(network.router, prefix="/api")
 app.include_router(accounts.router, prefix="/api")
 
-app.include_router(subs.router, prefix="/api")
-app.include_router(cards.router, prefix="/api")
+if settings.legacy_modules_enabled:
+    from app.routers import cards, refills, subs
+    app.include_router(cards.router, prefix="/api")
+    app.include_router(refills.router, prefix="/api")
+    app.include_router(subs.router, prefix="/api")
+
 app.include_router(overview.router, prefix="/api")
-app.include_router(refills.router, prefix="/api")
 app.include_router(r2.router, prefix="/api")
 
 @app.on_event("startup")
 async def _startup_keepalive() -> None:
-    from app import jobs_keepalive
-    from app.signup import scheduler as signup_scheduler
+    global _instance_lock
+    from app.db import db_path, is_postgres
+    from app.instance_lock import InstanceLock
+    from app.muse_engine.tasks import recover_interrupted
 
-    jobs_keepalive.ensure_scheduler()
-    signup_scheduler.ensure_scheduler()
+    if is_postgres():
+        from app.postgres import DatabaseInstanceLock
+        _instance_lock = DatabaseInstanceLock(settings.database_url).acquire()
+    else:
+        _instance_lock = InstanceLock(db_path().with_suffix(".runtime.lock")).acquire()
+    try:
+        init_db()
+        if settings.redis_url:
+            from app.redis_limits import Coordinator
+            from app.muse_engine.scheduler import scheduler
+            coordinator = Coordinator(settings.redis_url,settings.redis_namespace,settings.redis_lease_ttl_sec*1000)
+            coordinator.check()
+            scheduler.coordinator = coordinator
+        from app.runtime_settings import set_overrides
+        set_overrides({"upstream_base_url": "", "upstream_api_key": ""})
+        recover_interrupted()
+        from app.muse_engine.scheduler import scheduler
+        if is_postgres():
+            _instance_lock.start_monitor(scheduler._lost_lease)
+        app.state.runtime_guard = _instance_lock
+        from app import jobs_keepalive
+        jobs_keepalive.ensure_scheduler()
+        if settings.legacy_modules_enabled:
+            from app.signup import scheduler as signup_scheduler
+            signup_scheduler.ensure_scheduler()
+    except Exception:
+        _instance_lock.release()
+        from app.postgres import close_pools
+        close_pools()
+        raise
 
 
+@app.on_event("shutdown")
+async def _shutdown_generation() -> None:
+    import asyncio
+    from app.muse_engine.scheduler import scheduler
+    scheduler.close()
+    await asyncio.to_thread(scheduler.wait_idle, settings.shutdown_wait_sec)
+    # Keep the OS lock if an upstream operation is still running. The operating
+    # system releases it on process exit, preventing overlapping generations.
+    state = scheduler.snapshot()
+    if _instance_lock is not None and state['running'] == 0 and state['busy_accounts'] == 0:
+        from app.muse_engine.protocol_pool import close_all_workers
+        await asyncio.to_thread(close_all_workers)
+        _instance_lock.release()
+        from app.postgres import close_pools
+        close_pools()
+
+
+
+from app.muse_engine.scheduler import SchedulingError
+
+@app.exception_handler(SchedulingError)
+async def busy_account_handler(request: Request, exc: SchedulingError):
+    return JSONResponse(status_code=getattr(exc, 'status_code', 409), content={'error': {'code': exc.code, 'message': str(exc)}})
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
     detail = exc.detail
     # /v1 already uses OpenAI-shaped detail dicts from auth_api/proxy.
     if isinstance(detail, dict) and "error" in detail:
-        return JSONResponse(status_code=exc.status_code, content=detail)
+        return JSONResponse(status_code=exc.status_code, content=detail, headers=exc.headers)
     if request.url.path.startswith("/v1/"):
         message = detail if isinstance(detail, str) else str(detail)
         status = exc.status_code

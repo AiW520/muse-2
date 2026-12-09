@@ -10,6 +10,10 @@ import threading
 import time
 import uuid
 from typing import Any, AsyncIterator, Iterator
+from concurrent.futures import CancelledError, TimeoutError as FutureTimeout
+from functools import partial
+
+from app.muse_engine.scheduler import NoAvailableAccounts, SchedulingError, scheduler
 
 from app.muse_engine.config import EngineConfig, load_engine_config
 from app.muse_engine.engine import (
@@ -77,7 +81,7 @@ _engine: Any = None
 _protocol_engine: Any = None
 _cfg: EngineConfig | None = None
 _lock = threading.Lock()
-_gen_sem: asyncio.Semaphore | None = None
+_image_submission_lock = threading.Lock()
 _sticky_id: str | None = None
 
 EMPTY_POOL_MSG = (
@@ -124,105 +128,87 @@ def get_engine() -> Any:
         return _engine
 
 
-def _gen_semaphore() -> asyncio.Semaphore:
-    global _gen_sem
-    limit = max(1, int(engine_config().max_concurrency))
-    if _gen_sem is None or getattr(_gen_sem, "_muse_limit", None) != limit:
-        _gen_sem = asyncio.Semaphore(limit)
-        _gen_sem._muse_limit = limit  # type: ignore[attr-defined]
-    return _gen_sem
+def _submit_generation(work, *, model=None, settings=None):
+    from app.config import get_settings
+
+    settings = settings or get_settings()
+    scheduler.configure(
+        min(settings.engine_concurrency, settings.max_concurrency),
+        settings.generation_queue_capacity,
+    )
+    from app.request_context import current
+    identity = current.get()
+    model = model or (identity.model if identity else 'unknown')
+    return scheduler.submit(work, wait_sec=settings.queue_wait_sec,
+                            principal=identity.principal if identity else 'admin-console',
+                            model=model,
+                            principal_limit=settings.per_key_concurrency,
+                            model_limit=getattr(settings,model+'_concurrency',settings.max_concurrency))
+
+
+async def run_generation_async(*args, **kwargs):
+    # asyncio propagates cancellation to queued futures. Running upstream work
+    # retains its account lease until it really finishes.
+    model = args[1] if len(args) > 1 else kwargs.get('expect', 'image')
+    from app.config import get_settings
+    settings = await asyncio.to_thread(get_settings)
+    return await asyncio.wrap_future(_submit_generation(partial(run_generation, *args, **kwargs), model=model, settings=settings))
+
 
 
 def _account_proxy(acc: dict[str, Any]) -> dict | None:
-    # Per-account proxy wins; otherwise retain the legacy global proxy pool.
-    # Always normalize to server + separate username/password for HTTP and WS.
+    # Network identity is explicit. No global pool, SID rotation, or fallback.
+    return pool_store.get_proxy(str(acc.get('id') or ''))
+
+
+def _pick(force_rotate: bool = False, exclude_ids: set[str] | None = None) -> dict[str, Any] | None:
     from app.config import get_settings
-    from app.muse_engine.browser_proxy import normalize_proxy_dict, parse_proxy_string
-    from app.signup.protocol import expand_proxy_sid, parse_proxy_list
-
-    row = pool_store.get(str(acc.get("id") or "")) or {}
-    try:
-        configured = json.loads(row["proxy_json"]) if row.get("proxy_json") else None
-    except json.JSONDecodeError:
-        configured = None
-    if configured:
-        try:
-            return normalize_proxy_dict(configured)
-        except ValueError as exc:
-            raise MuseGenerationError(f"Invalid account proxy: {exc}") from None
-    proxies = parse_proxy_list(get_settings().proxies)
-    if not proxies:
-        return None
-    try:
-        digest = int(hashlib.sha256(str(acc.get("id") or "").encode()).hexdigest()[:8], 16)
-    except Exception:
-        digest = 0
-    expanded = expand_proxy_sid(proxies[digest % len(proxies)])
-    try:
-        return parse_proxy_string(expanded)
-    except ValueError as exc:
-        raise MuseGenerationError(f"Invalid pool proxy: {exc}") from None
-
-
-def _pick(force_rotate: bool = False, exclude_ids: set[str] | None = None) -> dict[str, Any]:
     global _sticky_id
-    cfg = engine_config()
-    cap = int(getattr(cfg, "acct_global_daily_cap", 0) or 0)
-    if cap and pool_store.global_daily_used() >= cap:
-        raise MuseGenerationError("全号每日上限已到（acct_global_daily_cap），请稍后再试")
+
+    cfg = get_settings()
+    cap = cfg.acct_global_daily_cap
+    if cap and pool_store.global_daily_used() + scheduler.snapshot()["busy_accounts"] >= cap:
+        return None
     blocked = set(exclude_ids or set())
-
-    # Protocol warm sticky: reuse live Noise worker even inside min_interval.
-    if (
-        engine_backend() == "protocol"
-        and _sticky_id
-        and not force_rotate
-        and _sticky_id not in blocked
-    ):
-        try:
-            from app.muse_engine.protocol_pool import has_warm_worker
-
-            if has_warm_worker(_sticky_id):
-                warm = pool_store.get_public(_sticky_id, include_secrets=True)
-                if warm and warm.get("enabled", 1) and warm.get("assigned") != 0:
-                    cd = warm.get("cooldown_until")
-                    if not (cd and int(cd) > int(time.time())):
-                        _sticky_id = str(warm["id"])
-                        return warm
-        except Exception:
-            pass
-
-    # Prefer any already-warm idle worker (do not wake new accounts).
+    preferred = _sticky_id
+    # Protocol warm sticky remains a preference, never an eligibility bypass.
+    # Busy accounts, cooldowns, daily quotas and minimum intervals all apply.
     if engine_backend() == "protocol" and not force_rotate:
-        try:
-            from app.muse_engine.protocol_pool import warm_account_ids
-
-            for wid in warm_account_ids():
-                if wid in blocked:
-                    continue
-                warm = pool_store.get_public(wid, include_secrets=True)
-                if not warm or not warm.get("enabled", 1) or warm.get("assigned") == 0:
-                    continue
-                cd = warm.get("cooldown_until")
-                if cd and int(cd) > int(time.time()):
-                    continue
-                _sticky_id = str(warm["id"])
-                return warm
-        except Exception:
-            pass
-
+        from app.muse_engine.protocol_pool import has_warm_worker, warm_account_ids
+        if not preferred or preferred in blocked or not has_warm_worker(preferred):
+            preferred = next((aid for aid in warm_account_ids() if aid not in blocked), None)
     acc = pool_store.pick_account(
-        preferred_id=_sticky_id,
+        preferred_id=preferred,
         force_rotate=force_rotate,
-        exclude_ids=exclude_ids,
-        min_interval_sec=int(getattr(cfg, "acct_min_interval_sec", 0) or 0),
-        jitter_pct=int(getattr(cfg, "acct_interval_jitter_pct", 0) or 0),
-        daily_quota=int(getattr(cfg, "acct_daily_quota", 0) or 0),
+        exclude_ids=blocked,
+        min_interval_sec=cfg.acct_min_interval_sec,
+        jitter_pct=cfg.acct_interval_jitter_pct,
+        daily_quota=cfg.acct_daily_quota,
     )
-    if not acc:
-        raise MuseGenerationError(EMPTY_POOL_MSG)
-    _sticky_id = str(acc["id"])
+    if acc:
+        _sticky_id = str(acc["id"])
     return acc
+
+
+def _acquire_account(*, force_rotate=False, exclude_ids=None, cancelled=None):
+    from app.config import get_settings
+    settings = get_settings()
+
+    def can_wait():
+        if settings.acct_global_daily_cap and pool_store.global_daily_used() >= settings.acct_global_daily_cap:
+            return False
+        return pool_store.has_waitable_accounts(exclude_ids=set(exclude_ids or ()), daily_quota=settings.acct_daily_quota)
+
+    try:
+        return scheduler.acquire_account(
+            lambda busy: _pick(force_rotate, set(exclude_ids or ()) | busy),
+            wait_sec=settings.queue_wait_sec,
+            cancelled=cancelled,
+            can_wait=can_wait,
+        )
+    except NoAvailableAccounts as exc:
+        raise MuseGenerationError(EMPTY_POOL_MSG) from exc
+
 
 
 def _renew_if_needed(
@@ -288,8 +274,25 @@ def _note_account_failure(acc_id: str, exc: Exception) -> None:
     """Apply 403/408 cooldowns without leaking upstream payloads."""
     if not acc_id:
         return
+    from app.upstream_errors import UpstreamHTTPError
+    from app.db import get_db
+    if isinstance(exc, UpstreamHTTPError) and exc.status_code == 429:
+        with get_db() as conn:
+            conn.execute("UPDATE pool_accounts SET cooldown_until=?, auth_error='上游限流，请等待 Retry-After' WHERE id=?", (int(time.time()) + exc.retry_after, acc_id))
+        return
+    if isinstance(exc, MuseProxyError):
+        row = pool_store.get(acc_id) or {}
+        if row.get('proxy_id'):
+            from app.proxies import mark_failed
+            mark_failed(row['proxy_id'])
+        return
+    if isinstance(exc, MuseAuthError):
+        from app.account_security import save_validation
+        save_validation(acc_id, 'invalid', '上游授权失效，请更新凭证')
+        return
     msg_l = str(exc)
-    cfg2 = engine_config()
+    from app.config import get_settings
+    cfg2 = get_settings()
     try:
         if "403" in msg_l:
             pool_store.note_cooldown(
@@ -312,20 +315,23 @@ def _sync_chat_stream(
     *,
     timeout: int | None = None,
     timing: dict[str, Any] | None = None,
+    cancelled: threading.Event | None = None,
 ) -> Iterator[str]:
     engine = get_engine()
     engine.start()
     last_err: Exception | None = None
-    cfg2 = engine_config()
-    max_attempts = max(2, min(int(getattr(cfg2, "acct_rotate_attempts", 5) or 5), 8))
+    from app.config import get_settings
+    cfg2 = get_settings()
+    max_attempts = 1  # Never retry a rejected upstream request on another account.
     tried_ids: set[str] = set()
     timing = timing if timing is not None else _new_request_timing()
     t0 = time.perf_counter()
+    emitted = False
     for attempt in range(max_attempts):
         acc: dict[str, Any] = {}
         try:
             t_pick = time.perf_counter()
-            acc = _pick(force_rotate=attempt > 0, exclude_ids=set(tried_ids))
+            acc = _acquire_account(force_rotate=attempt > 0, exclude_ids=set(tried_ids), cancelled=cancelled)
             timing["pick_ms"] = round((time.perf_counter() - t_pick) * 1000, 1)
             aid = str(acc.get("id") or "")
             tried_ids.add(aid)
@@ -356,6 +362,9 @@ def _sync_chat_stream(
                 if not first_delta_set and delta:
                     timing["first_delta_ms"] = round((time.perf_counter() - t0) * 1000, 1)
                     first_delta_set = True
+                if cancelled is not None and cancelled.is_set():
+                    return
+                emitted = emitted or bool(delta)
                 yield delta
             timing["done_ms"] = round((time.perf_counter() - t0) * 1000, 1)
             for item in timeline:
@@ -376,7 +385,12 @@ def _sync_chat_stream(
             last_err = exc
             _note_account_failure(str(acc.get("id") or ""), exc)
             logger.warning("chat attempt %s failed: %s", attempt + 1, exc)
+            if emitted or (cancelled is not None and cancelled.is_set()):
+                raise
             continue
+        finally:
+            if acc.get("id"):
+                scheduler.release_account(str(acc["id"]))
     _finalize_timing(timing, t0)
     raise last_err or MuseGenerationError("chat failed")
 
@@ -389,109 +403,107 @@ async def chat_completions(body: dict[str, Any]) -> Any:
     stream = bool(body.get("stream"))
     model = body.get("model") or "muse-spark"
     timing = _new_request_timing()
+    from app.config import get_settings
+    settings = await asyncio.to_thread(get_settings)
     timeout = body.get("timeout")
     try:
         timeout_i = int(timeout) if timeout is not None else None
     except (TypeError, ValueError):
         timeout_i = None
 
-    sem = _gen_semaphore()
-    await sem.acquire()
-
     if not stream:
-        try:
-            text_parts: list[str] = []
+        def _run() -> str:
+            return "".join(_sync_chat_stream(prompt, timeout=timeout_i, timing=timing))
 
-            def _run() -> str:
-                out = ""
-                for d in _sync_chat_stream(prompt, timeout=timeout_i, timing=timing):
-                    out += d
-                return out
+        text = await asyncio.wrap_future(_submit_generation(_run, model='chat', settings=settings))
+        return {
+            "id": "chatcmpl-" + uuid.uuid4().hex[:12],
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            "muse_timing": timing,
+        }
 
-            text = await asyncio.to_thread(_run)
-            return {
-                "id": "chatcmpl-" + uuid.uuid4().hex[:12],
-                "object": "chat.completion",
-                "created": int(time.time()),
-                "model": model,
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": text},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
-                    "total_tokens": 0,
-                },
-                "muse_timing": timing,
-            }
-        finally:
-            sem.release()
-
-    queue: asyncio.Queue[str | None] = asyncio.Queue()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=64)
     loop = asyncio.get_running_loop()
+    stopped = threading.Event()
+    terminal_pending = None
+
+    def _send(item) -> bool:
+        if stopped.is_set():
+            return False
+        pending = asyncio.run_coroutine_threadsafe(queue.put(item), loop)
+        while not stopped.is_set():
+            try:
+                pending.result(timeout=0.1)
+                return True
+            except FutureTimeout:
+                continue
+        pending.cancel()
+        return False
 
     def _producer() -> None:
+        iterator = _sync_chat_stream(prompt, timeout=timeout_i, timing=timing, cancelled=stopped)
         try:
-            for d in _sync_chat_stream(prompt, timeout=timeout_i, timing=timing):
-                asyncio.run_coroutine_threadsafe(queue.put(d), loop).result()
-            asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
-        except Exception as exc:  # noqa: BLE001
-            asyncio.run_coroutine_threadsafe(
-                queue.put(f"__ERROR__:{exc}"), loop
-            ).result()
+            for delta in iterator:
+                if not _send(delta):
+                    break
+        finally:
+            iterator.close()
 
-    threading.Thread(target=_producer, daemon=True).start()
+    future = _submit_generation(_producer, model='chat', settings=settings)
+
+    def _finished(done) -> None:
+        nonlocal terminal_pending
+        if stopped.is_set():
+            return
+        try:
+            done.result()
+        except BaseException as exc:
+            item = {"error": {"message": str(exc), "type": "server_error", "code": getattr(exc, "code", "muse_engine_error")}}
+        else:
+            item = None
+        # Completion can occur on the event-loop thread when queued work is
+        # cancelled; never block that thread waiting for queue space.
+        pending = asyncio.run_coroutine_threadsafe(queue.put(item), loop)
+        terminal_pending = pending
+        if stopped.is_set():
+            pending.cancel()
+        def consume_error(f):
+            if not f.cancelled():
+                f.exception()
+        pending.add_done_callback(consume_error)
+
+    future.add_done_callback(_finished)
 
     async def event_gen() -> AsyncIterator[bytes]:
         cid = "chatcmpl-" + uuid.uuid4().hex[:12]
         try:
             while True:
                 item = await queue.get()
-                if item is None:
-                    payload = {
-                        "id": cid,
-                        "object": "chat.completion.chunk",
-                        "created": int(time.time()),
-                        "model": model,
-                        "choices": [
-                            {"index": 0, "delta": {}, "finish_reason": "stop"}
-                        ],
-                        "muse_timing": timing,
-                    }
-                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode()
-                    yield b"data: [DONE]\n\n"
-                    break
-                if isinstance(item, str) and item.startswith("__ERROR__:"):
-                    err = {
-                        "error": {
-                            "message": item[len("__ERROR__:") :],
-                            "type": "server_error",
-                            "code": "muse_engine_error",
-                        }
-                    }
-                    yield f"data: {json.dumps(err, ensure_ascii=False)}\n\n".encode()
+                if isinstance(item, dict):
+                    yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n".encode()
                     yield b"data: [DONE]\n\n"
                     break
                 payload = {
-                    "id": cid,
-                    "object": "chat.completion.chunk",
-                    "created": int(time.time()),
-                    "model": model,
-                    "choices": [
-                        {
-                            "index": 0,
-                            "delta": {"content": item},
-                            "finish_reason": None,
-                        }
-                    ],
+                    "id": cid, "object": "chat.completion.chunk",
+                    "created": int(time.time()), "model": model,
+                    "choices": [{"index": 0, "delta": {} if item is None else {"content": item},
+                                 "finish_reason": "stop" if item is None else None}],
                 }
+                if item is None:
+                    payload["muse_timing"] = timing
                 yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode()
+                if item is None:
+                    yield b"data: [DONE]\n\n"
+                    break
         finally:
-            sem.release()
+            stopped.set()
+            future.cancel()
+            if terminal_pending is not None:
+                terminal_pending.cancel()
 
     return StreamingResponse(
         event_gen(),
@@ -578,89 +590,8 @@ def _lease_workspace(aid: str, server: str) -> None:
 
 
 def test_account_session(aid: str) -> dict[str, Any]:
-    cookies, expires = pool_store.get_cookies(aid)
-    if not cookies.get("hatch_sess"):
-        pool_store.update(aid, ok=False, checked=True)
-        return {"ok": False, "error": "missing_hatch_sess"}
-    server = _proxy_server_for(aid)
-    proxy = {"server": server} if server else None
-    try:
-        result = MuseEngine.renew_session_http(
-            cookies, expires, wake_vm=True, proxy=proxy, require_assigned=False
-        )
-        if not result.get("assigned") and server:
-            try:
-                _lease_workspace(aid, server)
-                cookies, expires = pool_store.get_cookies(aid)
-                result = MuseEngine.renew_session_http(
-                    cookies, expires, wake_vm=True, proxy=proxy
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("lease workspace %s failed: %s", aid, exc)
-        if server:
-            pool_store.update(aid, proxy={"server": server})
-        pool_store.apply_session_renewal(
-            aid,
-            result.get("cookies") or cookies,
-            result.get("cookies_exp") or result.get("expires") or expires,
-            ok=True,
-            assigned=bool(result.get("assigned")),
-        )
-        assigned = bool(result.get("assigned"))
-        if not assigned:
-            try:
-                provision_vm(aid)
-                result = MuseEngine.renew_session_http(
-                    *pool_store.get_cookies(aid),
-                    wake_vm=True,
-                    proxy=proxy,
-                    require_assigned=False,
-                )
-                assigned = bool(result.get("assigned"))
-                pool_store.apply_session_renewal(
-                    aid,
-                    result.get("cookies") or cookies,
-                    result.get("cookies_exp") or expires,
-                    ok=True,
-                )
-            except Exception as _prov_err:  # noqa: BLE001
-                provision_error = str(_prov_err)[:160]
-        try:
-            pool_store.update(aid, assigned=assigned)
-        except Exception:
-            pass
-        row2 = pool_store.get(aid) or {}
-        if not row2.get("expires_at"):
-            try:
-                pool_store.update(aid, expires_at=int(time.time()) + 30 * 86400)
-            except Exception:
-                pass
-        note = ""
-        if not assigned:
-            if "provision_error" in locals() and provision_error:
-                if "403" in provision_error:
-                    note = "账号未完成激活（需先 $1 验卡 + accept-tos），暂时无法租用工作区"
-                else:
-                    note = f"工作区租用失败：{provision_error}"
-            else:
-                note = "工作区尚未分配（等 VM 供货）"
-        return {
-            "ok": True,
-            "assigned": assigned,
-            "status": result.get("status") or "none",
-            "vm_state": result.get("vm_state"),
-            "message": result.get("message") or note,
-            "note": note or result.get("message") or "",
-        }
-    except Exception as exc:  # noqa: BLE001
-        msg = str(exc)
-        geo_blocked = ("403" in msg) or ("地区" in msg) or ("access" in msg.lower())
-        if geo_blocked:
-            # 403 只说明出口/地区被拦，不能据此判定 Cookie 失效
-            pool_store.update(aid, checked=True)
-            return {"ok": False, "geo_blocked": True, "error": msg}
-        pool_store.update(aid, ok=False, checked=True)
-        return {"ok": False, "error": msg}
+    from app.account_security import verify_account
+    return verify_account(aid)
 
 
 # --- P3: image / video generation -------------------------------------------
@@ -753,63 +684,25 @@ def relogin_password(aid: str) -> dict[str, Any]:
 
 
 def keepalive_account(aid: str) -> dict[str, Any]:
-    """保活：/api/session?vm_state=live 续签；401 时自动密码重登再续签。"""
-    cookies, expires = pool_store.get_cookies(aid)
-    proxy = pool_store.get_proxy(aid)
-    relogged = False
-    try:
-        if not cookies.get("hatch_sess"):
-            raise MuseAuthError("missing hatch_sess")
-        result = MuseEngine.renew_session_http(
-            cookies, expires, wake_vm=True, proxy=proxy, require_assigned=False
-        )
-    except MuseAuthError:
-        if not pool_store.get_password(aid):
-            raise
-        relogin_password(aid)
-        relogged = True
-        cookies, expires = pool_store.get_cookies(aid)
-        result = MuseEngine.renew_session_http(
-            cookies, expires, wake_vm=True, proxy=proxy, require_assigned=False
-        )
-
-    pool_store.apply_session_renewal(
-        aid,
-        result.get("cookies") or cookies,
-        result.get("cookies_exp") or expires,
-        ok=True,
-        assigned=bool(result.get("assigned")),
-    )
-    try:
-        pool_store.update(aid, assigned=bool(result.get("assigned")))
-    except Exception:
-        pass
-    return {
-        "ok": True,
-        "assigned": bool(result.get("assigned")),
-        "status": result.get("status"),
-        "message": result.get("message") or "",
-        "vm_state": result.get("vm_state"),
-        "refreshed": result.get("refreshed"),
-        "relogged": relogged,
-    }
+    # Expired credentials require the user's supported login flow.
+    from app.account_security import verify_account
+    return verify_account(aid)
 
 
 def quota(aid: str) -> dict[str, Any]:
     """CDP quota read for one pool account; renew first so Cookie expires stay real."""
+    if engine_backend() == 'protocol':
+        # No verified quota endpoint in the preserved protocol engine.
+        return {'found': False, 'reason': 'protocol_quota_unsupported',
+                'message': '当前纯协议引擎尚无已验证的额度查询接口，请在官网查看额度'}
     cookies, expires = pool_store.get_cookies(aid)
     if not cookies.get("hatch_sess"):
         raise MuseGenerationError("missing_hatch_sess")
     row = pool_store.get(aid) or {}
-    proxy = None
-    if row.get("proxy_json"):
-        try:
-            proxy = json.loads(row["proxy_json"])
-        except json.JSONDecodeError:
-            proxy = None
+    proxy = pool_store.get_proxy(aid)
     try:
         renewed = MuseEngine.renew_session_http(
-            cookies, expires, wake_vm=True, proxy=proxy, require_assigned=False
+            cookies, expires, wake_vm=False, proxy=proxy, require_assigned=False
         )
         cookies = renewed.get("cookies") or cookies
         expires = renewed.get("cookies_exp") or renewed.get("expires") or expires
@@ -884,6 +777,7 @@ def run_generation(
     *,
     reference_images: list[str] | None = None,
     on_progress=None,
+    on_acquired=None,
 ) -> tuple[dict[str, Any], str]:
     """Run the selected protocol/CDP backend; returns (result_dict, account_id)."""
     engine = get_engine()
@@ -909,17 +803,20 @@ def run_generation(
             return ""
 
     _log(f"开始生成 · {expect} · 提示词 {prompt[:60]}")
-    cfg2 = engine_config()
-    max_attempts = max(1, min(int(getattr(cfg2, "acct_rotate_attempts", 5) or 5), 8))
+    from app.config import get_settings
+    cfg2 = get_settings()
+    max_attempts = 1  # A failed/ambiguous generation must not be submitted twice.
     tried_ids: set[str] = set()
     for attempt in range(max_attempts):
         at0 = time.time()
         acc_row: dict[str, Any] = {}
         try:
             _log(f"第 {attempt + 1}/{max_attempts} 次尝试")
-            acc = _pick(force_rotate=attempt > 0, exclude_ids=set(tried_ids))
+            acc = _acquire_account(force_rotate=attempt > 0, exclude_ids=set(tried_ids))
             tried_ids.add(str(acc["id"]))
             acc_row = dict(acc)
+            if on_acquired:
+                on_acquired()
             label = _acc_label(acc_row)
             _log(f"选中账号 {label or acc_row.get('id')}（{acc_row.get('id')}）")
             cookies, expires = _renew_if_needed(acc)
@@ -985,6 +882,9 @@ def run_generation(
             )
             logger.warning("%s attempt %s failed: %s", expect, attempt + 1, exc)
             continue
+        finally:
+            if acc_row.get("id"):
+                scheduler.release_account(str(acc_row["id"]))
     raise last_err or MuseGenerationError(f"{expect} failed")
 
 
@@ -1013,7 +913,38 @@ def image_response(
     return {"created": int(time.time()), "data": [item]}
 
 
-def queue_image_task(
+def _submit_media_task(worker, tid, *, model):
+    from app.muse_engine import tasks as task_store
+    from app.call_log import finish_task_log
+
+    def failed(exc):
+        task_store.update_task(tid, status="failed", error=str(exc), error_code=getattr(exc, "code", "scheduler_error"))
+        finish_task_log(tid, status=429 if isinstance(exc, SchedulingError) else 503, error=str(exc))
+
+    try:
+        def claimed_worker():
+            import uuid
+            if task_store.claim_task(tid, uuid.uuid4().hex):
+                worker()
+        future = _submit_generation(claimed_worker, model=model)
+    except BaseException:
+        task_store.discard_unaccepted(tid)
+        raise
+
+    def finished(done):
+        try:
+            done.result()
+        except BaseException as exc:
+            failed(exc if not isinstance(exc, CancelledError) else RuntimeError("Server stopped before task started"))
+    future.add_done_callback(finished)
+
+
+def queue_image_task(**kwargs):
+    with _image_submission_lock:
+        return _queue_image_task(**kwargs)
+
+
+def _queue_image_task(
     *,
     prompt: str,
     api_prompt: str,
@@ -1022,6 +953,8 @@ def queue_image_task(
     response_format: str = "url",
     timeout: int | None = None,
     idempotency_key: str | None = None,
+    idempotency_scope: str | None = None,
+    on_admit=None,
 ) -> dict[str, Any]:
     import hashlib
 
@@ -1031,7 +964,9 @@ def queue_image_task(
     if idempotency_key and len(idempotency_key) > 256:
         raise MuseGenerationError("Idempotency-Key too long")
     key_hash = (
-        hashlib.sha256(idempotency_key.encode()).hexdigest() if idempotency_key else None
+        hashlib.sha256(
+            (json.dumps([idempotency_scope, idempotency_key]) if idempotency_scope is not None else idempotency_key).encode()
+        ).hexdigest() if idempotency_key else None
     )
     request_hash = hashlib.sha256(
         json.dumps(
@@ -1041,26 +976,24 @@ def queue_image_task(
         ).encode()
     ).hexdigest()
 
-    if key_hash:
-        for existing in task_store.list_tasks(200):
-            if existing.get("image_request_key") == key_hash:
-                if existing.get("image_request_hash") != request_hash:
-                    raise MuseGenerationError("Idempotency-Key reused with different request")
-                return JSONResponse(
-                    status_code=202,
-                    content={
-                        "id": existing["id"],
-                        "task_id": existing["id"],
-                        "object": "image.task",
-                        "status": existing["status"],
-                        "progress": existing.get("progress", 0),
-                        "created_at": existing["created_at"],
-                    },
-                )
+    existing = task_store.find_image_request(key_hash) if key_hash else None
+    if existing:
+        if existing.get("image_request_hash") != request_hash:
+            raise MuseGenerationError("Idempotency-Key reused with different request")
+        return JSONResponse(
+            status_code=202,
+            content={
+                "id": existing["id"],
+                "task_id": existing["id"],
+                "object": "image.task",
+                "status": existing["status"],
+                "progress": existing.get("progress", 0),
+                "created_at": existing["created_at"],
+            },
+        )
 
-    if task_store.count_active("image") >= 8:
-        raise MuseGenerationError("Image queue is full; retry later")
-
+    if on_admit is not None:
+        on_admit()
     task = task_store.create_task("image", prompt)
     tid = task["id"]
     task_store.update_task(
@@ -1078,18 +1011,14 @@ def queue_image_task(
     def worker() -> None:
         timing = {"t0": time.time()}
 
-        def _on_acquired() -> None:
-            timing["t0"] = time.time()
-            task_store.update_task(tid, status="processing", progress=5)
-
         try:
-            _on_acquired()
             res, acc_id = run_generation(
                 api_prompt,
                 "image",
                 to,
                 reference_images=reference_images,
                 on_progress=lambda p: task_store.update_task(tid, progress=p),
+                on_acquired=lambda: task_store.update_task(tid, status="processing"),
             )
             done_url = media_url(res["filename"])
             task_store.update_task(
@@ -1115,13 +1044,14 @@ def queue_image_task(
                 tid,
                 status="failed",
                 error=str(exc),
+                error_code=getattr(exc, "code", "muse_engine_error"),
                 elapsed=round(time.time() - timing["t0"], 1),
             )
             from app.call_log import finish_task_log
 
-            finish_task_log(tid, status=502, error=str(exc))
+            finish_task_log(tid, status=429 if isinstance(exc, SchedulingError) else 502, error=str(exc))
 
-    threading.Thread(target=worker, daemon=True).start()
+    _submit_media_task(worker, tid, model='image')
     return JSONResponse(
         status_code=202,
         content={
@@ -1153,13 +1083,13 @@ def queue_video_task(
     def worker() -> None:
         timing = {"t0": time.time()}
         try:
-            task_store.update_task(tid, status="processing", progress=15)
             res, acc_id = run_generation(
                 api_prompt,
                 "video",
                 to,
                 reference_images=reference_images,
                 on_progress=lambda p: task_store.update_task(tid, progress=p),
+                on_acquired=lambda: task_store.update_task(tid, status="processing"),
             )
             vurl = media_url(res["filename"])
             task_store.update_task(
@@ -1189,12 +1119,13 @@ def queue_video_task(
                 status="failed",
                 elapsed=round(time.time() - timing["t0"], 1),
                 error=str(exc),
+                error_code=getattr(exc, "code", "muse_engine_error"),
             )
             from app.call_log import finish_task_log
 
-            finish_task_log(tid, status=502, error=str(exc))
+            finish_task_log(tid, status=429 if isinstance(exc, SchedulingError) else 502, error=str(exc))
 
-    threading.Thread(target=worker, daemon=True).start()
+    _submit_media_task(worker, tid, model='video')
     return {
         "id": tid,
         "task_id": tid,

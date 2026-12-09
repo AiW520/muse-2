@@ -3,12 +3,28 @@
 from __future__ import annotations
 
 import sqlite3
+import psycopg
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 from urllib.parse import urlparse
 
 from app.config import get_settings
+
+INTEGRITY_ERRORS = (sqlite3.IntegrityError, psycopg.IntegrityError)
+
+
+def is_postgres() -> bool:
+    return _settings_for_path().database_url.startswith(('postgresql://', 'postgres://'))
+
+
+def begin_write(conn):
+    if getattr(conn, 'dialect', None) != 'postgresql':
+        conn.execute('BEGIN IMMEDIATE')
+
+
+def lock_row_sql(sql):
+    return sql + ' FOR UPDATE' if is_postgres() else sql
 
 def _settings_for_path():
     """Avoid circular import when get_settings merges app_settings."""
@@ -329,12 +345,17 @@ def _sqlite_path(database_url: str) -> Path:
 
 def db_path() -> Path:
     settings = _settings_for_path()
+    if not settings.database_url.startswith('sqlite:'):
+        raise ValueError('db_path is only available for SQLite; PostgreSQL must never be interpreted as a file path')
     path = _sqlite_path(settings.database_url)
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def connect() -> sqlite3.Connection:
+    if is_postgres():
+        from app.postgres import Connection, row_factory
+        return Connection(psycopg.connect(_settings_for_path().database_url, row_factory=row_factory, connect_timeout=5))
     path = db_path()
     conn = sqlite3.connect(str(path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -345,6 +366,11 @@ def connect() -> sqlite3.Connection:
 
 @contextmanager
 def get_db() -> Iterator[sqlite3.Connection]:
+    if is_postgres():
+        from app.postgres import connection
+        with connection(_settings_for_path().database_url) as conn:
+            yield conn
+        return
     conn = connect()
     try:
         yield conn
@@ -392,8 +418,16 @@ def _migrate_signup_items(conn: sqlite3.Connection) -> None:
 
 
 def init_db() -> Path:
+    if is_postgres():
+        from app.database_migration import upgrade_postgres
+        upgrade_postgres(_settings_for_path().database_url)
+        return None
     path = db_path()
     with get_db() as conn:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone():
+            version = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+            if version and int(version[0]) > 13:
+                raise RuntimeError('数据库版本高于当前程序，禁止降级启动；请使用匹配版本或整体恢复备份')
         conn.executescript(SCHEMA_SQL)
         _migrate_call_logs(conn)
         _migrate_signup_items(conn)
@@ -411,4 +445,8 @@ def init_db() -> Path:
             "updated_at=datetime('now')",
             ("app", "muse-proxy"),
         )
+        from app.migrations import migrate
+        migrate(conn)
+        from app.task_repository import migrate as migrate_tasks
+        migrate_tasks(conn)
     return path

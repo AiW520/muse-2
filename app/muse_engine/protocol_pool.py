@@ -29,8 +29,10 @@ _WORKERS: dict[str, "AccountNoiseWorker"] = {}
 
 
 def _cookie_fingerprint(cookies: dict[str, str]) -> str:
-    items = sorted((str(k), str(v)[:12]) for k, v in (cookies or {}).items() if v)
-    return str(hash(tuple(items)))
+    import hashlib
+    import json
+    return hashlib.sha256(json.dumps(cookies or {}, sort_keys=True).encode()).hexdigest()
+
 
 
 @dataclass
@@ -73,9 +75,9 @@ class AccountNoiseWorker:
         return fut.result(timeout=timeout)
 
     def _proxy_key(self, proxy: dict | None) -> str:
-        if not proxy:
-            return ""
-        return f"{proxy.get('server')}|{proxy.get('username') or ''}|{bool(proxy.get('password'))}"
+        import hashlib
+        import json
+        return hashlib.sha256(json.dumps(proxy or {}, sort_keys=True).encode()).hexdigest()
 
     async def _ensure_client(self, cookies: dict, proxy: dict | None) -> HatchProtocolClient:
         fp = _cookie_fingerprint(cookies)
@@ -94,20 +96,20 @@ class AccountNoiseWorker:
             client._mark("reuse_hit")
             return client
 
-        if client is not None:
-            try:
-                await client.close()
-            except Exception:
-                pass
-            self.client = None
-            self.subscription_id = None
-            self._dispatch_task = None
-            self._scan_offset = 0
+        if client is not None or self._dispatch_task is not None:
+            # Stop the previous reader before changing its shared client/sub ID.
+            # Otherwise reconnect leaves a second reader consuming the new stream.
+            await self.close_client()
+        self._scan_offset = 0
 
         client = HatchProtocolClient(cookies, proxy=proxy)
         client._mark("connect_start")
-        await client.connect()
-        subscription_id, _ack = await client.subscribe()
+        try:
+            await client.connect()
+            subscription_id, _ack = await client.subscribe()
+        except BaseException:
+            await client.close()
+            raise
         self.client = client
         self.cookie_fp = fp
         self.proxy_key = pk
@@ -148,14 +150,10 @@ class AccountNoiseWorker:
                             ctx = payload.get("chat_context") or {}
                             if isinstance(ctx, dict):
                                 device = ctx.get("device_id")
-                        # Broadcast: targeted listeners get their device events;
-                        # also deliver presentation-like events without device to all
-                        # active listeners (they apply their own filters).
-                        targets: list[TaskListener]
-                        if device and device in self.listeners:
-                            targets = [self.listeners[device]]
-                        else:
-                            targets = list(self.listeners.values())
+                        # subscribe replays historical presentations. A foreign or
+                        # absent device ID is not evidence of task ownership.
+                        # Never broadcast those resources to a new generation.
+                        targets = [self.listeners[device]] if isinstance(device, str) and device in self.listeners else []
                         for listener in targets:
                             seq = event.get("seq") if isinstance(event, dict) else None
                             if seq is not None:
@@ -184,7 +182,11 @@ class AccountNoiseWorker:
     async def acquire(self, cookies: dict, proxy: dict | None) -> HatchProtocolClient:
         self._refs += 1
         self._last_used = time.monotonic()
-        return await self._ensure_client(cookies, proxy)
+        try:
+            return await self._ensure_client(cookies, proxy)
+        except BaseException:
+            self._refs = max(0, self._refs - 1)
+            raise
 
     async def release(self) -> None:
         self._refs = max(0, self._refs - 1)
@@ -203,7 +205,7 @@ class AccountNoiseWorker:
             self._dispatch_task.cancel()
             try:
                 await self._dispatch_task
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 pass
             self._dispatch_task = None
         if self.client:
@@ -216,11 +218,11 @@ class AccountNoiseWorker:
         self.listeners.clear()
 
     def shutdown(self) -> None:
-        self._closed = True
         try:
             self.call(self.close_client(), timeout=15)
         except Exception:
             pass
+        self._closed = True
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(timeout=5)
 
@@ -240,6 +242,14 @@ def drop_worker(account_id: str) -> None:
     with _HUB_GUARD:
         worker = _WORKERS.pop(key, None)
     if worker:
+        worker.shutdown()
+
+
+def close_all_workers() -> None:
+    with _HUB_GUARD:
+        workers = list(_WORKERS.values())
+        _WORKERS.clear()
+    for worker in workers:
         worker.shutdown()
 
 

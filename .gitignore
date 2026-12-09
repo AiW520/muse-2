@@ -1,6 +1,7 @@
 # runtime data & secrets
 data/
 .env
+.env.deployment
 .tmp/
 logs/
 *.db
