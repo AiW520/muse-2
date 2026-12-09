@@ -43,7 +43,7 @@ curl -f http://127.0.0.1:8090/readyz
 
 ## SQLite → PostgreSQL
 
-先停止旧实例，备份 SQLite、媒体和原始环境密钥。在副本上完成 SQLite v13 升级，确保历史 `engine_tasks.json` 已导入。迁移脚本只读源文件，目标必须没有业务数据，不支持在线双写或合并已有目标。
+先停止旧实例，备份 SQLite、媒体和原始环境密钥。在副本上完成 SQLite v14 升级，确保历史 `engine_tasks.json` 已导入。迁移脚本只读源文件，目标必须没有业务数据，不支持在线双写或合并已有目标。
 
 ```sh
 .venv/bin/python -m scripts.backup_local
@@ -93,3 +93,5 @@ git diff --check
 ```
 
 压测在临时数据目录运行，使用本地 HTTP 模拟上游，不调用真实 Muse。报告包含 100/500/1000 客户端的吞吐、延迟、排队、错误及资源；ASGI 客户端和模拟上游与网关同进程，不能据此推断生产网络或真实上游并发。
+
+对象存储配置、12 小时清理与升级/回滚限制见 [阿里云 OSS 媒体存储](object-storage.md)。

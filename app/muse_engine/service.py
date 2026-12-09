@@ -770,7 +770,7 @@ def prepare_reference_images(images: list[str]) -> list[str]:
     return prepared
 
 
-def run_generation(
+def _run_generation(
     prompt: str,
     expect: str,
     timeout: int | None = None,
@@ -888,6 +888,14 @@ def run_generation(
     raise last_err or MuseGenerationError(f"{expect} failed")
 
 
+def run_generation(*args, **kwargs):
+    # Release upstream account before publishing. Storage errors must neither
+    # invalidate an authorized account nor repeat a billable model request.
+    from app.object_storage import publish
+    result, account_id = _run_generation(*args, **kwargs)
+    return publish(result), account_id
+
+
 def image_response(
     prompt: str,
     res: dict[str, Any],
@@ -905,6 +913,10 @@ def image_response(
         "kind": res.get("kind"),
         "bytes": res.get("size"),
     }
+    from app.object_storage import delivery
+    stored = delivery(res["filename"])
+    if stored:
+        item.update(stored)
     if response_format == "b64_json":
         fpath = res.get("path") or media_path(res["filename"])
         with open(fpath, "rb") as f:
@@ -1153,6 +1165,12 @@ def get_image_task_view(task_id: str) -> dict[str, Any] | None:
                 response_format=fmt,
             )
         )
+        item = out["data"][0]
+        if item.get("storage"):
+            from app.object_storage import delivery
+            stored = delivery(out["result"]["filename"])
+            out.update(stored)
+            out["result"] = {**out["result"], **stored}
     return out
 
 
@@ -1170,6 +1188,13 @@ def get_video_task_view(task_id: str) -> dict[str, Any] | None:
         out["progress"] = 100
     elif out.get("status") == "processing":
         out["progress"] = max(out.get("progress", 0) or 0, 15)
+    from app.object_storage import delivery
+    result = out.get("result") or {}
+    stored = delivery(result["filename"]) if result.get("filename") else None
+    if stored:
+        out.update(stored)
+        out["video"] = {"url": stored["url"]}
+        out["result"] = {**result, **stored}
     vurl = out.get("url")
     if not vurl and isinstance(out.get("result"), dict):
         vurl = out["result"].get("url")

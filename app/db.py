@@ -426,7 +426,7 @@ def init_db() -> Path:
     with get_db() as conn:
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone():
             version = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-            if version and int(version[0]) > 13:
+            if version and int(version[0]) > 14:
                 raise RuntimeError('数据库版本高于当前程序，禁止降级启动；请使用匹配版本或整体恢复备份')
         conn.executescript(SCHEMA_SQL)
         _migrate_call_logs(conn)
@@ -449,4 +449,6 @@ def init_db() -> Path:
         migrate(conn)
         from app.task_repository import migrate as migrate_tasks
         migrate_tasks(conn)
+        from app.storage_schema import migrate as migrate_storage
+        migrate_storage(conn)
     return path

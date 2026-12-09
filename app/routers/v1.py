@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from app.auth_admin import get_session_user
 from app.auth_api import (
@@ -46,6 +46,9 @@ def _map_engine_error(exc: Exception):
         if exc.retry_after is not None:
             error.headers = {'Retry-After': str(exc.retry_after)}
         raise error from exc
+    from app.object_storage import StorageError
+    if isinstance(exc, StorageError):
+        raise openai_http_error(exc.status_code, str(exc), code=exc.code) from exc
     msg = str(exc)
     if isinstance(exc, SchedulingError):
         raise openai_http_error(getattr(exc,'status_code',429), msg, code=exc.code) from exc
@@ -252,7 +255,7 @@ async def images_generations(
             acc_label = _row.get("label") or ""
         except Exception:
             acc_label = ""
-        out = image_response(
+        out = await asyncio.to_thread(image_response,
             prompt,
             res,
             size=body.get("size"),
@@ -415,7 +418,7 @@ async def images_edits(
             acc_label = _row.get("label") or ""
         except Exception:
             acc_label = ""
-        out = image_response(prompt, res, size=size, response_format=response_format)
+        out = await asyncio.to_thread(image_response, prompt, res, size=size, response_format=response_format)
         await asyncio.to_thread(write_call_log,
             path="/v1/images/edits",
             method="POST",
@@ -537,7 +540,10 @@ async def images_tasks_get(
 ):
     from app.muse_engine.service import get_image_task_view
 
-    out = get_image_task_view(task_id)
+    try:
+        out = await asyncio.to_thread(get_image_task_view, task_id)
+    except Exception as exc:
+        _map_engine_error(exc)
     if not out:
         raise openai_http_error(404, "image task 不存在", code="not_found")
     return out
@@ -621,7 +627,10 @@ async def videos_get(
 ):
     from app.muse_engine.service import get_video_task_view
 
-    out = get_video_task_view(video_id)
+    try:
+        out = await asyncio.to_thread(get_video_task_view, video_id)
+    except Exception as exc:
+        _map_engine_error(exc)
     if not out:
         raise openai_http_error(404, "task 不存在", code="not_found")
     return out
@@ -663,6 +672,13 @@ async def get_media(
 
     from app.muse_engine.service import media_path
 
+    from app.object_storage import delivery
+    try:
+        stored = await asyncio.to_thread(delivery, name)
+    except Exception as exc:
+        _map_engine_error(exc)
+    if stored:
+        return RedirectResponse(stored["url"], status_code=307, headers={"Cache-Control": "no-store"})
     path = Path(media_path(name))
     if path.is_file():
         suffix = path.suffix.lower()

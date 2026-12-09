@@ -23,7 +23,7 @@ def readyz():
     database_ok, redis_ok = False, True
     try:
         with get_db() as conn:
-            database_ok = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '13'
+            database_ok = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '14'
     except Exception:
         pass  # Public endpoint never exposes connection URLs, credentials or SQL.
     if _base_settings().redis_url:

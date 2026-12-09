@@ -22,7 +22,7 @@
 
 ## 数据库设计与升级
 
-SQLite schema 13；PostgreSQL Alembic `001_postgres_baseline` → `002_durable_tasks`。保留原业务表名称，未为了贴近参考项目而直接破坏已有接口。
+SQLite schema 14；PostgreSQL Alembic `001_postgres_baseline` → `002_durable_tasks` → `003_object_storage`。保留原业务表名称，未为了贴近参考项目而直接破坏已有接口。
 
 | 表 | 当前用途 / 迁移 |
 | --- | --- |
@@ -78,3 +78,7 @@ SQLite schema 13；PostgreSQL Alembic `001_postgres_baseline` → `002_durable_t
 - 运维：`Dockerfile`、`docker-compose.yml`、`.dockerignore`、`.env.example`、`deploy/`、`scripts/{backup_local,init_deployment,migrate_postgres,benchmark_gateway,run_local}.*`。
 - 测试：`tests/test_{authorized_accounts,auth_transport,enterprise_migrations,api_keys_integration,generation_integration,generation_scheduler,instance_lock,durable_storage,redis_limits,readiness,deployment}.py`。
 - 文档：README、本目录、API Key 和并发说明。
+
+## 阿里云 OSS 媒体存储
+
+新增公开直链、加密配置、12 小时到期台账、后台删除重试和重启补清理。真实云端验收需在后台提供 OSS 配置，默认关闭。说明与边界见 [对象存储](object-storage.md)。

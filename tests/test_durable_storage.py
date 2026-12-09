@@ -67,8 +67,8 @@ def test_import_corruption_rolls_back_and_original_file_is_preserved(storage,tmp
 def test_schema_migration_is_repeatable(storage):
     init_db();init_db()
     with get_db() as conn:
-        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]=='13'
-        assert conn.execute('SELECT COUNT(*) FROM schema_migrations WHERE version=13').fetchone()[0]==1
+        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]=='14'
+        assert conn.execute('SELECT COUNT(*) FROM schema_migrations WHERE version=14').fetchone()[0]==1
 
 
 def test_future_sqlite_version_refuses_downgrade_before_writes(tmp_path, monkeypatch):
@@ -76,11 +76,11 @@ def test_future_sqlite_version_refuses_downgrade_before_writes(tmp_path, monkeyp
     monkeypatch.setattr(config, '_base_settings', lru_cache(maxsize=1)(lambda:cfg))
     init_db()
     with get_db() as conn:
-        conn.execute("UPDATE meta SET value='14' WHERE key='schema_version'")
+        conn.execute("UPDATE meta SET value='15' WHERE key='schema_version'")
     with pytest.raises(RuntimeError, match='禁止降级'):
         init_db()
     with get_db() as conn:
-        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '14'
+        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '15'
 
 
 def test_postgres_instance_lock_is_cross_process(storage):
@@ -131,6 +131,9 @@ def test_sqlite_to_postgres_preserves_keys_ciphertext_and_sequences(storage,tmp_
     pid=proxies.create('retained',{'server':'http://proxy.invalid:80','password':'retain-proxy-password'})
     configure([aid],proxy_id=pid,change_proxy=True)
     task,_=tasks.create('image','retained-task')
+    from app import object_storage
+    oss = object_storage.save_config({'endpoint':'https://oss-cn-hangzhou.aliyuncs.com', 'bucket':'retained-bucket', 'access_key':'retain-oss-id', 'secret_key':'retain-oss-key'})
+    object_storage._register('retained.png', oss['id'], object_storage._config(object_storage.get_config(oss['id'])), 12, 'image/png')
     before=source.read_bytes()
     assert migrate(source,target)['applied'] is False
     assert migrate(source,target,apply=True)['applied'] is True
@@ -141,4 +144,6 @@ def test_sqlite_to_postgres_preserves_keys_ciphertext_and_sequences(storage,tmp_
     assert store.get_cookies(aid)[0]['hatch_sess']=='retain-cookie'
     assert store.get_proxy(aid)['password']=='retain-proxy-password'
     assert tasks.get(task['id'])['prompt']=='retained-task'
+    assert object_storage.lookup('retained.png')['config_id'] == oss['id']
+    assert object_storage._config(object_storage.get_config(oss['id']))['secret_key'] == 'retain-oss-key'
     with pytest.raises(ValueError,match='业务数据'):migrate(source,target,apply=True)

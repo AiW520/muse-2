@@ -271,7 +271,7 @@ def test_legacy_migration_preserves_accounts_encrypts_proxies_and_is_repeatable(
     assert store.get_cookies(aid)[0]['hatch_sess'] == 'old-session'
     with get_db() as conn:
         assert conn.execute('SELECT COUNT(*) FROM proxies').fetchone()[0] == 1
-        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '13'
+        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '14'
 
 
 def test_explicit_recovery_validates_subscription_and_persists_safe_diagnostics(runtime):

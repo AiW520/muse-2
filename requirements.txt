@@ -20,3 +20,5 @@ psycopg[binary,pool]>=3.2,<4
 alembic>=1.14,<2
 SQLAlchemy>=2.0,<3
 redis>=5,<7
+
+oss2>=2.19.1,<3

@@ -1482,11 +1482,10 @@ async function pageSettings() {
       <div class="span2" style="display:${s.legacy_modules_enabled ? 'block' : 'none'}"><label class="f">旧模块代理配置（留空不改；保存内容不回显）</label>
         <textarea id="proxies" style="min-height:110px" placeholder="us.udealproxy.com:6666:userId-7992-region-us-session-{sid}-sessTime-5:自己的密码&#10;socks5h://user:pass@host:3010&#10;支持 host:port:user:pass / user:pass@host:port / 完整 URL，{sid} 自动换会话">${esc(s.proxies || '')}</textarea>
         <div class="chips" style="margin-top:8px"><button class="btn" id="ptest">测试代理</button><span class="hint" style="margin:0" id="ptestres"></span></div></div>
-      <div class="span2"><label class="f">生成结果模式 result_mode</label>
-        <select id="result_mode"><option value="direct">直链 direct（默认）</option><option value="r2">R2 回传</option></select></div>
+      <p class="span2 hint">默认返回网关媒体地址。要将新生成文件上传阿里云 OSS，请在「对象存储」页面配置并启用。</p>
     </div>`, true),
   ]);
-  tab('r2', 'R2 存储', 'R2 回传模式使用的存储账号池', IC.r2, ['<div id="r2host"></div>']);
+  tab('r2', '对象存储', '阿里云 OSS · 图片和视频保留 12 小时', IC.r2, ['<div id="r2host"></div>']);
   const apiRoot = (s.public_base || location.origin).replace(/\/+$/, '');
   const sdkBase = apiRoot + '/v1';
   tab('keys', 'API Key', '创建密钥，供中转站接入', IC.sec, [
@@ -1703,7 +1702,7 @@ async function pageSettings() {
     catch (e) { toast(e.message, true); }
   };
   if ($('#ktb')) await loadKeys();
-  r2Init($('#r2host'));
+  await storageInit($('#r2host'));
 }
 
 const R2S = { status: 'all', q: '', page: 1, size: 10, items: [], total: 0, pages: 1, sel: new Set(), sum: {} };

@@ -311,31 +311,6 @@ def import_json(text: str) -> dict[str, Any]:
 
 
 def start_refresh(ids: list[str] | None = None) -> dict[str, Any]:
-    """Mock capacity refresh — marks usage_at; no real Cloudflare call required."""
-    if _REFRESH.get("running"):
-        return {"started": False, **_refresh_state()}
-    with get_db() as conn:
-        if ids:
-            q = ",".join("?" * len(ids))
-            rows = conn.execute(
-                f"SELECT id, quota, used FROM r2_accounts WHERE id IN ({q})", ids
-            ).fetchall()
-        else:
-            rows = conn.execute("SELECT id, quota, used FROM r2_accounts").fetchall()
-    _REFRESH.update(running=True, done=0, total=len(rows))
-    now = _now()
-    with get_db() as conn:
-        for r in rows:
-            # Soft bump: keep used, clear errors, stamp usage_at
-            used = int(r["used"] or 0)
-            quota = int(r["quota"] or (10 << 30))
-            if used <= 0:
-                used = min(quota // 20, 1 << 20)  # tiny mock usage
-            conn.execute(
-                """UPDATE r2_accounts SET used=?, usage_at=?, usage_err=NULL,
-                   partial=0, updated_at=? WHERE id=?""",
-                (used, now, now, r["id"]),
-            )
-            _REFRESH["done"] = int(_REFRESH["done"]) + 1
-    _REFRESH["running"] = False
-    return {"started": True, "refreshed": len(rows), "imported": 0, **_refresh_state()}
+    """Legacy configs are retained; never manufacture provider usage."""
+    return {"started": False, "supported": False,
+            "message": "旧 R2 模块未实现真实用量查询；请使用对象存储页面查看受管文件统计"}

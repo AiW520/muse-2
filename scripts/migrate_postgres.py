@@ -1,4 +1,4 @@
-"""Offline SQLite v13 -> empty PostgreSQL. Defaults to a read-only preflight.
+"""Offline SQLite v14 -> empty PostgreSQL. Defaults to a read-only preflight.
 
 DATABASE_URL must point to PostgreSQL. Preserve the original encryption/session
 keys. Run `python -m scripts.migrate_postgres SOURCE_DB --apply` after backup.
@@ -13,7 +13,7 @@ from psycopg import sql
 
 TABLES = ('proxies','api_keys','pool_accounts','pool_account_meta','account_groups',
           'account_group_members','tasks','call_logs','audit_logs','app_settings',
-          'r2_accounts','events','keepalive_jobs','keepalive_logs')
+          'r2_accounts','object_storage_configs','media_objects','events','keepalive_jobs','keepalive_logs')
 SEQUENCES = ('api_keys','call_logs','audit_logs','events','keepalive_logs')
 
 
@@ -28,12 +28,12 @@ def migrate(source: Path, url: str, *, apply=False):
         src.execute('BEGIN')
         if src.execute('PRAGMA quick_check').fetchone()[0] != 'ok': raise ValueError('源数据库完整性检查失败')
         version = src.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
-        if int(version) != 13: raise ValueError('请先在备份副本上完成 SQLite v13 升级，再执行迁移')
+        if int(version) != 14: raise ValueError('请先在备份副本上完成 SQLite v14 升级，再执行迁移')
         if (source.parent/'engine_tasks.json').exists() and not src.execute("SELECT 1 FROM meta WHERE key='tasks_json_migrated'").fetchone():
             raise ValueError('旧任务 JSON 尚未导入；请先用新版启动源数据库副本，完成任务迁移后再导出')
         counts = {table:src.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] for table in TABLES}
         # Validate the keys before writing ciphertext that would be unusable in the target.
-        for table,column in (('pool_accounts','cookie_enc'),('pool_accounts','password_enc'),('proxies','config_enc'),('r2_accounts','secret_enc')):
+        for table,column in (('pool_accounts','cookie_enc'),('pool_accounts','password_enc'),('proxies','config_enc'),('r2_accounts','secret_enc'),('object_storage_configs','config_enc')):
             for row in src.execute(f'SELECT "{column}" FROM "{table}" WHERE "{column}" IS NOT NULL AND "{column}"<>\'\''):
                 if not decrypt_dict(row[0]): raise ValueError('当前加密密钥不能解密源凭证；请使用原始密钥')
         if not apply:
@@ -42,7 +42,7 @@ def migrate(source: Path, url: str, *, apply=False):
                 for table in TABLES:
                     if table in tables and dst.execute(sql.SQL('SELECT COUNT(*) FROM {}').format(sql.Identifier(table))).fetchone()[0]:
                         raise ValueError('目标存在业务数据，禁止合并或覆盖')
-            return {'applied':False,'source_version':13,'counts':counts,'message':'检查通过；使用 --apply 执行，需保持原 SESSION_SECRET 和凭证密钥'}
+            return {'applied':False,'source_version':14,'counts':counts,'message':'检查通过；使用 --apply 执行，需保持原 SESSION_SECRET 和凭证密钥'}
         lock = DatabaseInstanceLock(url).acquire()
         try:
             upgrade_postgres(url)
@@ -66,7 +66,7 @@ def migrate(source: Path, url: str, *, apply=False):
                         dst.execute('SELECT setval(%s,%s,%s)',(sequence,max(1,maximum or 0),bool(maximum)))
                 for row in src.execute("SELECT key,value FROM meta WHERE key NOT IN ('schema_version','app')"):
                     dst.execute('INSERT INTO meta(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value',tuple(row))
-            return {'applied':True,'source_version':13,'counts':counts,'message':'业务数据已事务迁入；源文件未修改'}
+            return {'applied':True,'source_version':14,'counts':counts,'message':'业务数据已事务迁入；源文件未修改'}
         finally:
             lock.release()
 

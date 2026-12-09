@@ -10,7 +10,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app import __version__
 from app.config import STATIC_DIR, get_settings
 from app.db import init_db
-from app.routers import accounts, admin_auth, generate, health, overview, r2, records, v1, network
+from app.routers import accounts, admin_auth, generate, health, overview, r2, records, v1, network, storage
 from app.routers import settings as settings_router
 
 settings = get_settings()
@@ -52,6 +52,7 @@ if settings.legacy_modules_enabled:
 
 app.include_router(overview.router, prefix="/api")
 app.include_router(r2.router, prefix="/api")
+app.include_router(storage.router, prefix="/api")
 
 @app.on_event("startup")
 async def _startup_keepalive() -> None:
@@ -82,6 +83,8 @@ async def _startup_keepalive() -> None:
         app.state.runtime_guard = _instance_lock
         from app import jobs_keepalive
         jobs_keepalive.ensure_scheduler()
+        from app.object_storage import start_cleanup
+        start_cleanup()
         if settings.legacy_modules_enabled:
             from app.signup import scheduler as signup_scheduler
             signup_scheduler.ensure_scheduler()
@@ -96,12 +99,14 @@ async def _startup_keepalive() -> None:
 async def _shutdown_generation() -> None:
     import asyncio
     from app.muse_engine.scheduler import scheduler
+    from app.object_storage import stop_cleanup
+    cleanup_stopped = await asyncio.to_thread(stop_cleanup)
     scheduler.close()
     await asyncio.to_thread(scheduler.wait_idle, settings.shutdown_wait_sec)
     # Keep the OS lock if an upstream operation is still running. The operating
     # system releases it on process exit, preventing overlapping generations.
     state = scheduler.snapshot()
-    if _instance_lock is not None and state['running'] == 0 and state['busy_accounts'] == 0:
+    if cleanup_stopped and _instance_lock is not None and state['running'] == 0 and state['busy_accounts'] == 0:
         from app.muse_engine.protocol_pool import close_all_workers
         await asyncio.to_thread(close_all_workers)
         _instance_lock.release()
