@@ -1,9 +1,11 @@
-FROM python:3.12-slim
+ARG PYTHON_IMAGE=python:3.12-slim
+FROM ${PYTHON_IMAGE}
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 WORKDIR /app
 COPY requirements.txt ./
-RUN pip install -r requirements.txt \
+RUN python -m pip install -r requirements.txt \
+    && python -m pip check \
     && groupadd --gid 10001 muse \
     && useradd --uid 10001 --gid muse --home-dir /app muse
 COPY app ./app

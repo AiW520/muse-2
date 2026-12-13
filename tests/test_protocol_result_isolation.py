@@ -185,3 +185,49 @@ def test_failed_bootstrap_closes_client_and_releases_worker_reference(monkeypatc
         assert made[0].closed and worker._refs == 0 and worker.client is None
     try: worker.call(run(), timeout=5)
     finally: worker.shutdown()
+
+
+def test_connection_lost_after_admission_keeps_reservation(monkeypatch):
+    from app.muse_engine.engine import GenerationOutcomeUnknown
+
+    collect, _ = exercise(monkeypatch, [[{'type': 'pool_error'}]])
+    with pytest.raises(GenerationOutcomeUnknown):
+        asyncio.run(collect())
+
+
+def test_missing_ack_keeps_reservation(monkeypatch):
+    from app.muse_engine.engine import GenerationOutcomeUnknown
+
+    async def lost_ack(*args):
+        raise MuseGenerationError('stream reset')
+
+    collect, _ = exercise(monkeypatch, [])
+    monkeypatch.setattr(pe.HatchProtocolClient, 'request', lost_ack)
+    with pytest.raises(GenerationOutcomeUnknown):
+        asyncio.run(collect())
+
+
+def test_media_worker_timeout_keeps_reservation(monkeypatch):
+    from app.muse_engine import protocol_pool
+    from app.muse_engine.engine import GenerationOutcomeUnknown
+
+    def timeout_call(coro, timeout):
+        coro.close()
+        raise TimeoutError()
+
+    monkeypatch.setattr(protocol_pool, 'get_worker', lambda aid: SimpleNamespace(call=timeout_call))
+    with pytest.raises(GenerationOutcomeUnknown):
+        pe.ProtocolEngine(SimpleNamespace()).generate({}, 'offline', account_id='offline')
+
+
+def test_unset_ack_status_keeps_reservation(monkeypatch):
+    from app.muse_engine.engine import GenerationOutcomeUnknown
+
+    async def no_status(*args):
+        return SimpleNamespace(status=None)
+
+    collect, clients = exercise(monkeypatch, [])
+    monkeypatch.setattr(pe.HatchProtocolClient, 'request', no_status)
+    with pytest.raises(GenerationOutcomeUnknown):
+        asyncio.run(collect())
+    assert clients[0].closed

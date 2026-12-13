@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from app.muse_engine.engine import (
+    GenerationOutcomeUnknown,
     MuseEngine,
     MuseGenerationError,
     MAX_REFERENCE_IMAGES,
@@ -48,6 +49,7 @@ def to_png_bytes(data: bytes) -> bytes:
     from PIL import Image
 
     image = Image.open(io.BytesIO(data))
+    converted: Image.Image
     if image.mode in ("RGBA", "LA"):
         converted = image
     elif image.mode == "P" and "transparency" in image.info:
@@ -273,6 +275,8 @@ class ProtocolEngine:
         deadline = time.monotonic() + max(10, int(timeout))
         worker = None
         listener = None
+        local_sub_id: int | None = None
+        subscription: dict[str, Any]
         pooled = bool(use_pool and account_id)
         wall0 = time.perf_counter()
 
@@ -333,7 +337,13 @@ class ProtocolEngine:
                 body["metadata"] = {"client_marker": marker}
             log(f"提交 chat.stream（参考素材 {len(references)} 个）")
             note("stream_send_start", node_id=node_id, marker=marker)
-            sent = await client.request("POST", "/chat/stream", body, 60)
+            try:
+                sent = await client.request("POST", "/chat/stream", body, 60)
+            except Exception as exc:
+                # A lost acknowledgement cannot prove the request was rejected.
+                raise GenerationOutcomeUnknown("提交后未收到上游确认，请先核实") from exc
+            if sent.status is None:
+                raise GenerationOutcomeUnknown("上游未返回确认状态，请先核实")
             if sent.status != 200:
                 from app.upstream_errors import UpstreamHTTPError
                 raise UpstreamHTTPError(sent.status, 60 if sent.status == 429 else None)
@@ -358,12 +368,10 @@ class ProtocolEngine:
             done: dict | None = None
             done_at: float | None = None
             scan_offset = 0
-            if pooled:
-                local_sub_id = None
 
             while time.monotonic() < deadline:
                 events = []
-                if pooled:
+                if listener is not None:
                     while True:
                         try:
                             events.append(listener.queue.get_nowait())
@@ -375,6 +383,8 @@ class ProtocolEngine:
                         except asyncio.TimeoutError:
                             events = []
                 else:
+                    if local_sub_id is None:
+                        raise GenerationOutcomeUnknown("订阅中断，请先核实")
                     raw = bytes(client.responses[local_sub_id].body)
                     complete = raw.rfind(b"\n", scan_offset)
                     if complete >= scan_offset:
@@ -396,7 +406,7 @@ class ProtocolEngine:
                     if not isinstance(event, dict):
                         continue
                     if event.get("type") == "pool_error":
-                        raise MuseGenerationError("Noise 连接已断开，请重试")
+                        raise GenerationOutcomeUnknown("上游受理后连接中断，请先核实")
                     sequence = event.get("seq")
                     if sequence is not None:
                         if sequence in seen:
@@ -502,9 +512,9 @@ class ProtocolEngine:
                         return
                     if done is not None and done_at is not None and time.monotonic() - done_at >= 12:
                         raise MuseGenerationError(f"上游已完成本次请求，但未提供可确认属于本次请求的 {expect} 成品")
-            raise MuseGenerationError("纯协议生成超时，未收到完整结果")
+            raise GenerationOutcomeUnknown("纯协议生成超时，未收到完整结果")
         except asyncio.TimeoutError:
-            raise MuseGenerationError("纯协议上游请求超时") from None
+            raise GenerationOutcomeUnknown("纯协议上游请求超时") from None
         finally:
             if listener is not None and worker is not None:
                 try:
@@ -534,8 +544,9 @@ class ProtocolEngine:
         marker: str | None = None,
         timeline: list | None = None,
         use_pool: bool = True,
+        on_confirmed=None,
     ) -> Iterator[str]:
-        timeout = int(timeout or getattr(self.cfg, "chat_timeout", 300))
+        timeout = int(timeout or getattr(self.cfg, "chat_timeout", None) or 300)
         timeline = timeline if timeline is not None else []
         with self._account_lock(account_id, parallel_ok=parallel_ok, expect=None):
             async def collect():
@@ -566,6 +577,9 @@ class ProtocolEngine:
                 texts, meta = get_worker(str(account_id)).call(collect(), timeout=timeout + 60)
             else:
                 texts, meta = asyncio.run(collect())
+            # Protocol buffers the entire result before yielding the first chunk.
+            if on_confirmed and meta.get("type") == "result" and any(texts):
+                on_confirmed()
             if meta.get("timings") is not None:
                 timeline.append({"timings_ms": timing_deltas(meta.get("timings") or {})})
             for text in texts:
@@ -626,6 +640,8 @@ class ProtocolEngine:
                     result = asyncio.run(collect())
             except MuseGenerationError:
                 raise
+            except (TimeoutError, ConnectionError) as exc:
+                raise GenerationOutcomeUnknown("等待上游结果时连接中断或超时，请先核实") from exc
             except Exception:
                 raise MuseGenerationError("纯协议生成失败") from None
             data = result["data"]
@@ -659,7 +675,8 @@ class ProtocolEngine:
             if expect == "image" and not data.startswith(PNG_MAGIC):
                 raise MuseGenerationError("PNG 交付校验失败：文件头不是 PNG magic")
             os.makedirs(self.cfg.media_dir, exist_ok=True)
-            filename = uuid.uuid4().hex + extension
+            from app.media_access import MANAGED_PREFIX
+            filename = MANAGED_PREFIX + uuid.uuid4().hex + extension
             destination = os.path.join(self.cfg.media_dir, filename)
             with open(destination, "wb") as handle:
                 handle.write(data)

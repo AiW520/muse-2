@@ -3,7 +3,8 @@ import json
 import time
 import uuid
 
-from app.db import get_db, begin_write, lock_row_sql
+from app import usage
+from app.db import begin_write, get_db, lock_row_sql
 
 SCHEMA = '''CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL,
@@ -31,7 +32,8 @@ def decode(row):
     return item
 
 
-def create(kind, prompt, *, owner_id='legacy-admin', request_key=None, request_hash=None, **extra):
+def create(kind, prompt, *, owner_id='legacy-admin', request_key=None, request_hash=None,
+           on_create=None, **extra):
     now = int(time.time())
     item = {'id':'task_'+uuid.uuid4().hex[:20], 'object':'task', 'kind':kind, 'prompt':prompt,
             'status':'queued', 'progress':0, 'created_at':now, 'updated_at':now, 'result':None,
@@ -40,30 +42,55 @@ def create(kind, prompt, *, owner_id='legacy-admin', request_key=None, request_h
         result = conn.execute('''INSERT INTO tasks(id,kind,status,created_at,updated_at,owner_id,request_key,request_hash,payload_json)
             VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(request_key) DO NOTHING RETURNING *''',
             (item['id'],kind,'queued',now,now,owner_id,request_key,request_hash,json.dumps(item))).fetchone()
-        if result: return decode(result), True
+        if result:
+            if on_create is not None:
+                on_create(conn, item['id'])
+            return decode(result), True
         row = conn.execute('SELECT * FROM tasks WHERE request_key=?', (request_key,)).fetchone()
         if row['request_hash'] != request_hash:
             raise ValueError('Idempotency-Key reused with different request')
         return decode(row), False
 
 
-def update(tid, *, worker_id=None, **changes):
+def update(tid, *, worker_id=None, log_status=None, log_urls=None, usage_uncertain=False, **changes):
     with get_db() as conn:
         begin_write(conn)
         row = conn.execute(lock_row_sql('SELECT * FROM tasks WHERE id=?'), (tid,)).fetchone()
         if not row or (worker_id is not None and row['worker_id'] != worker_id): return None
         item = decode(row)
+        terminal = item["status"] in ("completed", "failed", "succeeded", "success", "done")
+        if terminal and (log_status is not None or "status" in changes or "progress" in changes):
+            return item
         # Identity, ownership and type cannot be changed by progress callbacks.
         changes = {k:v for k,v in changes.items() if k not in ('id','kind','created_at','owner_id')}
         item.update(changes); item['updated_at'] = int(time.time())
         conn.execute('UPDATE tasks SET status=?,updated_at=?,request_key=?,request_hash=?,payload_json=?,version=version+1 WHERE id=?',
                      (item['status'],item['updated_at'],item.get('image_request_key', row['request_key']),
                       item.get('image_request_hash', row['request_hash']),json.dumps(item),tid))
+        if changes.get("status") in ("completed", "failed"):
+            outcome = "settled" if item["status"] == "completed" else "released"
+            if usage_uncertain:
+                outcome = "unknown"
+            usage.transition(conn, tid, outcome, changes.get("error_code") or item["status"])
+        if log_status is not None:
+            from app.call_log import finish_task_log
+            finish_task_log(tid, media_urls=log_urls, status=log_status,
+                            error=changes.get('error'), connection=conn)
         return item
 
 
 def get(tid):
     with get_db() as conn: return decode(conn.execute('SELECT * FROM tasks WHERE id=?', (tid,)).fetchone())
+
+
+def for_logs(conn, logs):
+    """Fetch one bounded page of tasks without a query per log."""
+    ids = list({str(row["upstream_task_id"]).strip() for row in logs if row["upstream_task_id"]})
+    if not ids:
+        return {}
+    marks = ",".join("?" for _ in ids)
+    rows = conn.execute(f"SELECT * FROM tasks WHERE id IN ({marks})", ids)
+    return {row["id"]: decode(row) for row in rows}
 
 
 def find_request(key):
@@ -86,7 +113,12 @@ def count_active(kind):
 
 def discard_unaccepted(tid):
     with get_db() as conn:
-        conn.execute("DELETE FROM tasks WHERE id=? AND status='queued' AND worker_id IS NULL", (tid,))
+        deleted = conn.execute(
+            "DELETE FROM tasks WHERE id=? AND status='queued' AND worker_id IS NULL", (tid,),
+        ).rowcount
+        if deleted:
+            usage.transition(conn, tid, "released", "not_admitted")
+            conn.execute("DELETE FROM call_logs WHERE upstream_task_id=? AND UPPER(method)='POST'", (tid,))
 
 
 def claim(tid, worker_id):
@@ -98,10 +130,13 @@ def claim(tid, worker_id):
 def recover_interrupted():
     # Until a durable input/outbox is introduced, never replay an uncertain request.
     with get_db() as conn:
-        ids = [row[0] for row in conn.execute("SELECT id FROM tasks WHERE status IN ('queued','processing')")]
-    for tid in ids:
-        update(tid,status='failed',error='服务重启中断了任务；上游是否完成未知，请先核实后再提交',error_code='server_restarted')
-    return len(ids)
+        interrupted = conn.execute("SELECT id,status FROM tasks WHERE status IN ('queued','processing')").fetchall()
+    for row in interrupted:
+        update(row["id"], status='failed', log_status=503, error_code='server_restarted',
+               usage_uncertain=row["status"] != "queued",
+               error='服务重启中断了任务；上游是否完成未知，请先核实后再提交')
+    usage.recover_streams()
+    return len(interrupted)
 
 
 def import_legacy(path):

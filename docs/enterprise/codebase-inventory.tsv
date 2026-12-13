@@ -1,0 +1,171 @@
+基线路径	审阅层级	职责	基线行数	符号或引用线索
+.dockerignore	结构核查	根级配置、依赖或部署	13	-
+.env.example	结构核查	根级配置、依赖或部署	73	-
+.gitignore	结构核查	根级配置、依赖或部署	27	-
+Dockerfile	结构核查	根级配置、依赖或部署	19	-
+README.md	结构核查	根级配置、依赖或部署	262	# muse-2@1
+alembic.ini	结构核查	根级配置、依赖或部署	4	-
+app/__init__.py	结构核查	包声明、目录占位或许可证	3	-
+app/account_management.py	调用链核查	授权账号、代理与维护	84	validate_metadata@12 | configure@27 | patch@49 | delete@64 | public@73
+app/account_security.py	调用链核查	授权账号、代理与维护	188	validate_cookies@16 | parse_import@46 | audit@94 | save_validation@101 | verify_account@111
+app/api_keys.py	调用链核查	登录、鉴权与用量	382	hash_token@18 | make_token@23 | token_prefix_of@29 | _today@35 | _parse_models_allow@39 | models_allow_to_store@53 | row_to_public@63 | list_keys@88
+app/auth_admin.py	调用链核查	登录、鉴权与用量	52	verify_admin_password@14 | get_session_user@21 | require_admin@25 | login_session@35 | logout_session@40 | me_payload@44
+app/auth_api.py	调用链核查	登录、鉴权与用量	234	extract_bearer@15 | openai_http_error@25 | _accept_bearer@58 | _apply_auth_state@113 | require_bearer_key@125 | validate_bearer_key@133 | validate_bearer_key_detailed@138 | optional_bearer_from_request@144
+app/call_log.py	调用链核查	媒体交付或调用观测	232	key_prefix@17 | extract_model_from_body@25 | extract_prompt_preview@41 | extract_task_id@67 | extract_task_id_from_path@83 | finish_task_log@92 | backfill_create_media_urls@131 | collect_media_urls@138
+app/cards/__init__.py	结构核查	包声明、目录占位或许可证	3	-
+app/cards/ptt.py	边界与共享路径	旧流程或兼容辅助逻辑	405	PttError@34 | _b64u@38 | _b64u_dec@42 | _b64_std@47 | _concat_kdf@51 | _load_cert@69 | parse_trust_chain@97 | _ec_public_key_from_chain@110
+app/cards/store.py	边界与共享路径	旧流程或兼容辅助逻辑	644	_now@60 | _new_id@64 | _digits@68 | _brand@72 | _pan_hash@90 | _norm_country@94 | _parse_expiry@104 | _split_line@121
+app/config.py	调用链核查	启动与运行配置	272	Settings@17 | _base_settings@247 | get_settings@252 | reload_settings@270
+app/console_tokens.py	调用链核查	登录、鉴权与用量	84	ConsoleToken@17 | _purge_locked@24 | mint@31 | validate@61 | revoke@76 | active_count@81
+app/credentials.py	调用链核查	登录、鉴权与用量	39	_fernet@15 | encrypt_dict@26 | decrypt_dict@31
+app/database_migration.py	调用链核查	持久化、迁移及协调	20	upgrade_postgres@5
+app/db.py	调用链核查	持久化、迁移及协调	454	is_postgres@17 | begin_write@21 | lock_row_sql@26 | _settings_for_path@29 | _sqlite_path@330 | db_path@346 | connect@355 | get_db@368
+app/instance_lock.py	调用链核查	启动与运行配置	34	InstanceLock@6
+app/jobs_keepalive.py	调用链核查	授权账号、代理与维护	305	request_stop@23 | get_job@33 | list_logs@38 | _append@43 | start_job@51 | _targets@86 | _run@102 | _run_one_local@154
+app/mail/__init__.py	结构核查	包声明、目录占位或许可证	12	-
+app/mail/client.py	边界与共享路径	旧流程或兼容辅助逻辑	502	MailError@50 | MailMessage@55 | _iso@78 | _domain@84 | imap_host_for@88 | refresh_access_token@110 | _decode_header@147 | _imap_connect@158
+app/main.py	调用链核查	启动与运行配置	187	_startup_keepalive@58 | _shutdown_generation@99 | busy_account_handler@121 | http_exception_handler@125 | index_page@161 | login_page@168 | run@175
+app/media_rewrite.py	调用链核查	媒体交付或调用观测	69	is_safe_media_name@15 | rewrite_media_string@25 | rewrite_media_urls@44 | maybe_rewrite_json_bytes@54
+app/migrations.py	调用链核查	持久化、迁移及协调	110	credential_fingerprint@10 | _migrate@16 | migrate@102
+app/models.py	边界与共享路径	旧流程或兼容辅助逻辑	1	-
+app/muse_engine/LICENSE.muse2api	结构核查	包声明、目录占位或许可证	21	-
+app/muse_engine/__init__.py	结构核查	包声明、目录占位或许可证	5	-
+app/muse_engine/browser_proxy.py	边界与共享路径	CDP 兼容或共享传输与媒体	513	_is_ipv6_literal@25 | format_proxy_host@32 | _validate_port@58 | _split_colon_proxy@68 | parse_proxy_string@125 | normalize_server@216 | public_proxy@233 | normalize_proxy_dict@244
+app/muse_engine/cdp.py	边界与共享路径	CDP 兼容或共享传输与媒体	73	CDPError@13 | CDP@17 | http_json@72
+app/muse_engine/config.py	调用链核查	协议、调度或生成服务	102	detect_chromium@13 | EngineConfig@46 | load_engine_config@93
+app/muse_engine/engine.py	边界与共享路径	CDP 兼容或共享传输与媒体	2049	reference_kind@78 | _sniff_mime@84 | _mp4_duration@126 | _webm_duration@162 | MuseAuthError@213 | MuseGenerationError@217 | MuseProxyError@221 | MuseModelRefusalError@225
+app/muse_engine/hatch.proto	边界与共享路径	协议结构定义	36	-
+app/muse_engine/hatch_pb2.py	排除	Protobuf 生成源码	56	-
+app/muse_engine/prompts.py	调用链核查	协议、调度或生成服务	239	PromptError@21 | _image_value@25 | reference_list@44 | reference_kinds@82 | _describe_kinds@93 | _reference_legend@102 | build_image_prompt@113 | build_video_prompt@161
+app/muse_engine/protocol_client.py	调用链核查	协议、调度或生成服务	666	_sha256@44 | _hkdf@48 | _dh@57 | Cipher@64 | Symmetric@83 | NoiseXX@112 | Reassembler@149 | Response@175
+app/muse_engine/protocol_engine.py	调用链核查	协议、调度或生成服务	689	image_magic_mime@30 | to_png_bytes@44 | timing_deltas@65 | should_use_file_ref@101 | _normalize_media_path@114 | _media_candidates@130 | _resource_kind@178 | _payload_device_id@195
+app/muse_engine/protocol_pool.py	调用链核查	协议、调度或生成服务	281	_cookie_fingerprint@31 | TaskListener@39 | AccountNoiseWorker@45 | get_worker@230 | drop_worker@240 | close_all_workers@248 | has_warm_worker@256 | warm_account_ids@274
+app/muse_engine/scheduler.py	调用链核查	协议、调度或生成服务	304	SchedulingError@17 | QueueFull@21 | QueueTimeout@25 | NoAvailableAccounts@29 | LeaseUnavailable@33 | Job@39 | GenerationScheduler@49
+app/muse_engine/service.py	调用链核查	协议、调度或生成服务	1205	_account_slot@30 | _new_request_timing@44 | _finalize_timing@61 | engine_config@94 | engine_backend@101 | get_engine@109 | _submit_generation@131 | run_generation_async@149
+app/muse_engine/session_http.py	调用链核查	协议、调度或生成服务	19	renew_session@10
+app/muse_engine/tasks.py	调用链核查	协议、调度或生成服务	29	_path@6 | recover_interrupted@10 | create_task@15 | update_task@20
+app/object_storage.py	调用链核查	媒体交付或调用观测	341	StorageError@31 | MediaExpired@36 | _now@41 | _config@45 | _public@52 | get_config@60 | save_config@68 | _client@104
+app/pool/__init__.py	结构核查	包声明、目录占位或许可证	5	-
+app/pool/store.py	调用链核查	账号池存储与选择	784	_now_iso@20 | _now_ts@24 | _is_pos@28 | parse_cookie_header@35 | cookie_header_from_dict@48 | account_expiry@52 | _encrypt_cookies@73 | _decrypt_row_secrets@83
+app/pool_meta.py	调用链核查	授权账号、代理与维护	246	_now@18 | get@22 | get_many@32 | upsert@44 | public_view@95 | delete@146 | hydrate_from_signup@153 | hydrate_for_account@198
+app/postgres.py	调用链核查	持久化、迁移及协调	117	Row@9 | row_factory@14 | bind_sql@19 | Connection@43 | pool@61 | connection@72 | close_pools@77 | DatabaseInstanceLock@83
+app/proxies.py	调用链核查	授权账号、代理与维护	124	public@13 | list_proxies@22 | get_public@28 | get_config@34 | validate_config@45 | create@57 | linked_accounts@66 | update@71
+app/proxy.py	边界与共享路径	旧流程或兼容辅助逻辑	34	upstream_url@15 | forward@19
+app/r2_store.py	边界与共享路径	旧流程或兼容辅助逻辑	316	_now@14 | _new_id@18 | _public@22 | list_accounts@54 | _refresh_state@130 | get@134 | create@142 | update@182
+app/redis_limits.py	调用链核查	持久化、迁移及协调	90	CoordinationUnavailable@36 | Coordinator@40 | Lease@63
+app/refill_store.py	边界与共享路径	旧流程或兼容辅助逻辑	205	_now@15 | _new_id@19 | row_to_public@23 | import_creds@45 | list_items@109 | get_item@145 | delete_ids@153 | update_item@162
+app/request_context.py	调用链核查	登录、鉴权与用量	22	Identity@8 | principal@16
+app/routers/__init__.py	结构核查	包声明、目录占位或许可证	1	-
+app/routers/accounts.py	调用链核查	核心管理或对外路由	342	_enrich_fp@24 | parse_import_lines@44 | list_accounts@67 | export_accounts@98 | ImportBody@148 | import_accounts@162 | BatchBody@199 | batch_accounts@206
+app/routers/admin_auth.py	调用链核查	核心管理或对外路由	46	LoginBody@21 | api_login@27 | api_me@39 | api_logout@44
+app/routers/cards.py	边界与共享路径	兼容管理端点	234	list_cards@24 | card_stats@40 | ImportBody@45 | import_cards@52 | CardCreate@72 | create_card@91 | CardPatch@126 | patch_card@143
+app/routers/generate.py	调用链核查	核心管理或对外路由	222	_playground_on@19 | generate_token@24 | generate_models@53 | _fresh_log@67 | _stored_media@79 | _task_media@91 | _media_name_from_url@107 | generate_gallery@125
+app/routers/health.py	调用链核查	核心管理或对外路由	38	healthz@13 | readyz@21
+app/routers/network.py	调用链核查	核心管理或对外路由	145	ProxyCreate@16 | ProxyPatch@24 | list_proxies@33 | create_proxy@39 | update_proxy@50 | delete_proxy@62 | check_proxy@71 | NetworkBatch@80
+app/routers/overview.py	调用链核查	核心管理或对外路由	250	_parse_created@29 | _success@49 | _window_start@53 | _today_start_shanghai@57 | _agg@63 | overview@85 | metrics@186 | stats_series@203
+app/routers/r2.py	边界与共享路径	兼容管理端点	103	list_accounts@18 | AccountBody@29 | create_account@47 | patch_account@58 | BatchBody@68 | batch_accounts@74 | ImportBody@81 | import_accounts@86
+app/routers/records.py	调用链核查	核心管理或对外路由	326	_row_public@18 | _status_bucket@177 | list_records@188 | get_record@263 | DeleteBody@276 | delete_records@284
+app/routers/refills.py	边界与共享路径	兼容管理端点	798	_auth_admin_or_webhook@27 | _raw_body_dict@42 | list_refills@52 | ImportBody@92 | import_refills@102 | BatchBody@139 | batch_refills@154 | stop_refills@251
+app/routers/settings.py	调用链核查	核心管理或对外路由	419	_public_config@18 | scheduler_status@82 | settings_summary@91 | settings_get@97 | SettingsPatch@102 | settings_patch@153 | test_engine@193 | proxy_check@230
+app/routers/storage.py	调用链核查	核心管理或对外路由	72	ConfigBody@12 | invoke@22 | status@32 | create@38 | check@46 | activate@52 | disable@60 | cleanup@68
+app/routers/subs.py	边界与共享路径	兼容管理端点	610	_auth_admin_or_webhook@27 | _raw_body_dict@42 | list_subs@52 | ImportBody@64 | import_subs@73 | BatchBody@111 | batch_subs@122 | stop_subs@191
+app/routers/v1.py	调用链核查	核心管理或对外路由	695	_map_engine_error@35 | _task_id_of@70 | _collect_image_refs@86 | _collect_video_refs@102 | list_models@119 | chat_completions@136 | images_generations@187 | images_edits@303
+app/runtime_settings.py	调用链核查	启动与运行配置	128	load_overrides@65 | set_overrides@83 | mask_secret@103 | effective@111 | admin_password@124
+app/security.py	调用链核查	启动与运行配置	12	validate_startup_security@2
+app/signup/.gitkeep	结构核查	包声明、目录占位或许可证	0	-
+app/signup/__init__.py	结构核查	包声明、目录占位或许可证	1	-
+app/signup/crypto.py	边界与共享路径	旧流程或兼容辅助逻辑	2	-
+app/signup/fingerprint.py	边界与共享路径	旧流程或兼容辅助逻辑	362	BrowserFingerprint@22 | fingerprint_label_zh@163 | _clone@284 | _registration_pool@288 | list_profiles@296 | list_profile_labels@302 | pick_fingerprint@315 | _jitter@330
+app/signup/guard.py	边界与共享路径	旧流程或兼容辅助逻辑	65	_walk@33 | reject_card_fields@52
+app/signup/html_sanitize.py	边界与共享路径	旧流程或兼容辅助逻辑	87	_Sanitizer@39 | sanitize_html@76
+app/signup/identity.py	边界与共享路径	旧流程或兼容辅助逻辑	107	random_first_name@34 | random_last_name@38 | random_display_name@42 | random_date_of_birth@48 | random_password@65 | ensure_profile_identity@85 | password_preview@102
+app/signup/import_parse.py	边界与共享路径	旧流程或兼容辅助逻辑	83	MailCreds@10 | _parts@28 | parse_import_line@39 | parse_import_text@61 | mask_email@77
+app/signup/invites.py	边界与共享路径	旧流程或兼容辅助逻辑	295	_now@17 | _as_int@21 | csrf_from_cookies@28 | parse_invite_payload@37 | classify_redeem_error@69 | remember@91 | slots@130 | claim@144
+app/signup/machine.py	边界与共享路径	旧流程或兼容辅助逻辑	1473	request_stop@42 | clear_stop@47 | stopped@52 | _sess_from_meta@56 | _meta_from_sess@82 | _log@113 | _bind_session_proxy@118 | _mask_code@138
+app/signup/protocol.py	边界与共享路径	旧流程或兼容辅助逻辑	1707	MuseSession@32 | MuseProtocolError@59 | _declared_proxy_scheme@74 | normalize_proxy_entry@96 | parse_proxy_list@156 | mask_proxy_url@171 | fresh_sticky_proxy@190 | _proxyish@198
+app/signup/pwd_browser.py	边界与共享路径	旧流程或兼容辅助逻辑	238	parse_public_key@46 | key_id_of@67 | _is_placeholder@81 | wrap_pwd_browser@89 | _wrap_real@117 | _wrap_mock@142 | split_wrapped@151 | unwrap_pwd_browser@164
+app/signup/runner.py	边界与共享路径	旧流程或兼容辅助逻辑	178	task_snapshot@27 | clamp_concurrency@80 | _run_ids@88 | start_batch@163 | stop_batch@175
+app/signup/scheduler.py	边界与共享路径	旧流程或兼容辅助逻辑	78	_pending_ids@17 | tick@26 | loop@66 | ensure_scheduler@75
+app/signup/store.py	边界与共享路径	旧流程或兼容辅助逻辑	441	_now@16 | _new_id@20 | row_to_public@24 | _ui_status@180 | get_item@211 | get_secret@219 | merge_secret@226 | get_session_meta@237
+app/signup/transport.py	边界与共享路径	旧流程或兼容辅助逻辑	241	HttpResult@34 | impersonate_target@78 | _backend_curl@89 | send@98 | _send_curl@166 | _send_httpx@206
+app/signup/voice.py	边界与共享路径	旧流程或兼容辅助逻辑	89	soften@71
+app/storage_clients.py	调用链核查	媒体交付或调用观测	53	OSSClient@5
+app/storage_schema.py	调用链核查	持久化、迁移及协调	26	migrate@22
+app/task_repository.py	调用链核查	持久化、迁移及协调	125	migrate@18 | decode@26 | create@34 | update@50 | get@65 | find_request@69 | list_tasks@73 | count_active@82
+app/upstream_admin.py	边界与共享路径	旧流程或兼容辅助逻辑	221	UpstreamAdminError@28 | sanitize_account@42 | _base@64 | _headers@73 | _timeout@80 | request@90 | list_accounts@149 | admin_status@156
+app/upstream_errors.py	调用链核查	媒体交付或调用观测	38	UpstreamHTTPError@8 | retry_seconds@15 | check_status@30
+deploy/nginx.conf.example	结构核查	根级配置、依赖或部署	16	-
+docker-compose.yml	结构核查	根级配置、依赖或部署	74	-
+docs/account-concurrency.md	资料索引	历史记录、计划或现有参考	37	# 多账号并发与容量限制@1
+docs/api-keys.md	资料索引	历史记录、计划或现有参考	51	# 中转站 API Key 接入@1
+docs/engine-local.md	资料索引	历史记录、计划或现有参考	24	# Local muse_engine (plan §12)@1
+docs/enterprise/audit-and-plan.md	资料索引	历史记录、计划或现有参考	57	# 企业网关改造：审计与执行记录@1
+docs/enterprise/benchmark-20261209.json	资料索引	历史记录、计划或现有参考	99	-
+docs/enterprise/benchmark-stage50-extra-20261209.json	资料索引	历史记录、计划或现有参考	277	-
+docs/enterprise/benchmark-stages-20261209.json	资料索引	历史记录、计划或现有参考	608	-
+docs/enterprise/changed-files.txt	资料索引	历史记录、计划或现有参考	89	-
+docs/enterprise/concurrency-rollout-20261209.md	资料索引	历史记录、计划或现有参考	122	# 8 → 20 → 50 并发分阶段验收@1
+docs/enterprise/deployment.md	资料索引	历史记录、计划或现有参考	97	# 部署、迁移与恢复（2026-12-09）@1
+docs/enterprise/implementation-status.md	资料索引	历史记录、计划或现有参考	84	# 企业网关改造：实现与验收状态@1
+docs/enterprise/live-acceptance-20261209.md	资料索引	历史记录、计划或现有参考	67	# 2026-12-09 本地真实 API Key 验收@1
+docs/enterprise/object-storage-acceptance.md	资料索引	历史记录、计划或现有参考	25	# OSS 功能验收记录 · 2026-12-09@1
+docs/enterprise/object-storage-changed-files.txt	资料索引	历史记录、计划或现有参考	27	-
+docs/enterprise/object-storage.md	资料索引	历史记录、计划或现有参考	78	# 阿里云 OSS 媒体存储（12 小时）@1
+docs/enterprise/test-deployment-20261209.md	资料索引	历史记录、计划或现有参考	70	# 测试机部署记录（2026-12-09）@1
+docs/enterprise/workspace-recovery.md	资料索引	历史记录、计划或现有参考	48	# 已有工作区恢复@1
+docs/images/intro.jpg	排除	历史说明图片	-	-
+docs/muse-auth-protocol-full.md	资料索引	历史记录、计划或现有参考	850	# Muse.ai 认证协议完整流程（抓包逆向）@1
+docs/muse-proxy-full-plan.md	资料索引	历史记录、计划或现有参考	803	# muse-proxy 完整实施方案@1
+docs/no-card-probe.md	资料索引	历史记录、计划或现有参考	87	# 免卡（0 元 / 试用）逆向结论@1
+docs/noise-protocol.md	资料索引	历史记录、计划或现有参考	86	# Muse Noise 生成通道（纯协议逆向笔记）@1
+docs/noise-xx-reference.js	资料索引	历史记录、计划或现有参考	5	-
+migrations/baseline_postgres.sql	调用链核查	PostgreSQL 版本迁移	320	CREATE TABLE proxies (@3 | CREATE TABLE meta (@12 | CREATE TABLE admin_sessions (@18 | CREATE TABLE call_logs (@25 | CREATE TABLE api_keys (@46 | CREATE TABLE events (@65 | CREATE TABLE signup_items (@72 | CREATE TABLE signup_task_logs (@100
+migrations/env.py	调用链核查	PostgreSQL 版本迁移	27	run@6
+migrations/versions/001_postgres_baseline.py	调用链核查	PostgreSQL 版本迁移	17	upgrade@11 | downgrade@16
+migrations/versions/002_durable_tasks.py	调用链核查	PostgreSQL 版本迁移	23	upgrade@10 | downgrade@22
+migrations/versions/003_object_storage.py	调用链核查	PostgreSQL 版本迁移	19	upgrade@10 | downgrade@18
+muse-proxy-full-plan.md	资料索引	历史记录、计划或现有参考	1037	# muse-proxy 完整实施方案@1
+requirements-dev.txt	结构核查	根级配置、依赖或部署	2	-
+requirements.txt	结构核查	根级配置、依赖或部署	24	-
+scripts/_qlogs.py	边界与共享路径	辅助脚本及外部副作用入口	8	-
+scripts/_smoke_gen.py	边界与共享路径	辅助脚本及外部副作用入口	54	req@5
+scripts/_smoke_real_restart.py	边界与共享路径	辅助脚本及外部副作用入口	51	main@24
+scripts/backup_local.py	调用链核查	离线、部署和运行支持	56	backup@15
+scripts/benchmark_gateway.py	调用链核查	离线、部署和运行支持	297	percentile@28 | run@33 | exercise@58
+scripts/concurrency_stage.py	调用链核查	离线、部署和运行支持	138	profile@25 | validated_accounts@33 | plan@59 | execute@81 | main@115
+scripts/init_deployment.py	调用链核查	离线、部署和运行支持	25	create@8
+scripts/migrate_postgres.py	调用链核查	离线、部署和运行支持	80	migrate@20
+scripts/mock_upstream.py	调用链核查	离线、部署和运行支持	935	auth@56 | _http_exc@65 | healthz@82 | models@87 | _sse@92 | chat@97 | _media_url@178 | _image_payload@182
+scripts/restart8090.bat	边界与共享路径	辅助脚本及外部副作用入口	10	-
+scripts/run_local.sh	调用链核查	离线、部署和运行支持	9	-
+scripts/smoke_card_checkout.py	边界与共享路径	辅助脚本及外部副作用入口	202	check@57 | new_signup@64 | main@73
+scripts/smoke_cards_api.py	边界与共享路径	辅助脚本及外部副作用入口	114	check@29 | main@36
+scripts/smoke_images_history.ps1	边界与共享路径	辅助脚本及外部副作用入口	32	-
+scripts/verify_live_api.py	边界与共享路径	辅助脚本及外部副作用入口	204	run@27
+scripts/verify_pwd_browser.py	边界与共享路径	辅助脚本及外部副作用入口	163	check@40 | decode_blob@49 | main@55
+static/app.css	调用链核查	静态管理台默认路径	362	-
+static/app.js	调用链核查	静态管理台默认路径	2762	function httpLabel(code, ok) {@32 | function friendlyErr(s) {@38 | function errText(v) {@69 | function apiErr(d, status) {@85 | async function api(path, opt = {}) {@92 | async function ensureConsoleToken() {@105 | async function v1api(path, opt = {}) {@111 | function mapRecDelete(body) {@140
+static/index.html	调用链核查	静态管理台默认路径	36	-
+static/login.html	调用链核查	静态管理台默认路径	41	-
+static/network.js	调用链核查	静态管理台默认路径	101	async function accountNetworkDialog(ids, reload, account = null) {@3 | async function pageProxies() {@28 | async function pageGroups() {@74
+static/storage.js	调用链核查	静态管理台默认路径	52	async function storageInit(host) {@2
+tests/conftest.py	测试基线	测试和 fixture	40	pytest_generate_tests@14 | database_url@21
+tests/test_api_keys_integration.py	测试基线	测试和 fixture	233	client@21 | auth@37 | login@41 | test_key_lifecycle_and_validation@45 | test_whitelist_and_endpoint_model_cannot_be_bypassed@78 | test_multipart_checks_whitelist_before_processing_files@85 | test_atomic_quota_under_parallel_http_requests@92 | test_database_atomic_reservations_and_daily_rollover@113
+tests/test_auth_transport.py	测试基线	测试和 fixture	217	test_probe_never_leases_or_wakes_workspace@28 | test_http_and_noise_use_same_proxy_and_never_environment@47 | test_wake_429_propagates_instead_of_being_swallowed@86 | read_exact@102 | ProxyHandler@106 | proxy_server@144 | tls_context@157 | test_real_proxy_http_route_authentication_and_no_direct@176
+tests/test_authorized_accounts.py	测试基线	测试和 fixture	372	Probe@23 | runtime@46 | imported@70 | test_cookie_validation@77 | test_import_validates_protocol_encrypts_and_deduplicates@82 | test_failed_probe_never_admits_account@102 | test_subscription_failure_is_not_success@113 | test_pending_account_cannot_be_used_and_updates_require_validation@121
+tests/test_concurrency_stage.py	测试基线	测试和 fixture	68	accounts@9 | test_no_cross_stage_or_insufficient_accounts@17 | test_unready_stage_never_passes_preflight@25 | test_lowering_limit_allowed_while_running_or_accounts_invalid@35 | test_dry_run_and_rejected_apply_do_not_patch_and_success_preserves_quota@39
+tests/test_deployment.py	测试基线	测试和 fixture	80	test_service_process_restart_preserves_keys_and_recovers_tasks@13
+tests/test_durable_storage.py	测试基线	测试和 fixture	149	storage@15 | test_atomic_identity_and_conflicting_payload@22 | test_transactional_updates_preserve_independent_fields@31 | test_only_one_process_can_claim_and_state_survives_process@39 | test_import_corruption_rolls_back_and_original_file_is_preserved@53 | test_schema_migration_is_repeatable@67 | test_future_sqlite_version_refuses_downgrade_before_writes@74 | test_postgres_instance_lock_is_cross_process@86
+tests/test_enterprise_migrations.py	测试基线	测试和 fixture	73	old_database@12 | insert_old@22 | test_old_schema_upgrade_backfills_duplicates_and_encrypts_proxy@27 | test_failed_upgrade_rolls_back_schema_and_plaintext_transformation@50 | test_runtime_secret_migration_does_not_break_values@65
+tests/test_generation_integration.py	测试基线	测试和 fixture	407	OfflineEngine@21 | runtime@69 | add_accounts@96 | test_real_routes_distribute_chat_image_video_to_three_accounts@104 | test_more_jobs_than_accounts_wait_and_all_complete@135 | test_100_accounts_through_real_store_and_generation_service@147 | test_console_generation_obeys_model_limit_without_request_context@167 | test_http_aliases_share_model_capacity_across_independent_keys@177
+tests/test_generation_scheduler.py	测试基线	测试和 fixture	200	wait_for@10 | test_100_accounts_run_in_parallel_without_account_overlap@17 | test_single_account_serializes_jobs_and_releases_after_exception@47 | test_queue_is_bounded_and_cancelled_job_never_runs@85 | test_waiting_job_expires_even_while_all_workers_are_blocked@105 | test_atomic_admission_under_simultaneous_requests@120 | test_lowering_concurrency_does_not_replace_live_locks@144 | test_key_and_model_limits_do_not_block_other_eligible_jobs@162
+tests/test_instance_lock.py	测试基线	测试和 fixture	17	test_second_process_cannot_share_account_database@7
+tests/test_invites.py	测试基线	测试和 fixture	74	InviteParseTests@18 | InviteStoreTests@41
+tests/test_object_storage.py	测试基线	测试和 fixture	339	Backend@21 | runtime@51 | configure@71 | enable@76 | result@82 | test_write_only_secrets_immutable_config_and_unchecked_not_active@88 | test_invalid_configuration@106 | test_probe_failure_never_activates_and_ambiguous_upload_is_cleaned@111
+tests/test_oss_sdk.py	测试基线	测试和 fixture	104	oss_server@14 | make_client@69 | test_actual_sdk_http_put_head_anonymous_get_and_delete@73 | test_sdk_rejects_unsafe_bucket_properties@96
+tests/test_protocol_offline.py	测试基线	测试和 fixture	232	ProtocolHelperTests@23 | ProxyParseTests@76 | PngDeliveryTests@148 | ApiErrShapeTests@170 | TimingDeltaTests@206
+tests/test_protocol_result_isolation.py	测试基线	测试和 fixture	187	event@13 | presentation@17 | completion@22 | exercise@26 | test_history_foreign_and_unscoped_results_do_not_win@64 | test_own_presentation_waits_for_own_completion@76 | test_history_without_current_result_fails_instead_of_false_success@87 | test_placeholders_and_tool_input_are_not_finished_outputs@97
+tests/test_readiness.py	测试基线	测试和 fixture	62	runtime@14 | test_health_and_readiness_support_both_databases@28 | test_configured_but_unavailable_redis_not_ready@38 | test_configured_redis_requires_initialized_coordinator@48 | test_limits_persist_and_reject_invalid_configuration@56
+tests/test_redis_limits.py	测试基线	测试和 fixture	150	coordinator@18 | test_atomic_multiple_dimensions_without_partial_reservation@30 | test_expired_owner_cannot_renew_or_release_replacement@41 | test_heartbeat_keeps_lease_until_release@53 | test_processes_share_one_atomic_capacity@67 | test_account_generation_and_maintenance_share_reservations@86 | test_remote_busy_account_waits_instead_of_reporting_empty@101 | test_lost_lease_stops_admission_without_replaying_work@117
+tests/test_v1_timing_reuse.py	测试基线	测试和 fixture	68	TimingHelperTests@13
+tests/test_workspace_recovery.py	测试基线	测试和 fixture	144	session@8 | run_probe@13 | test_wakes_once_waits_for_running_and_updates_public_state@30 | test_running_workspace_never_wakes@39 | test_never_wakes_missing_or_disabled_workspace@47 | test_acknowledgement_and_stopped_never_count_as_success@53 | test_upstream_error_stops_without_retry_or_account_rotation@63 | test_changed_workspace_not_used@73

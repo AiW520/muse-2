@@ -13,6 +13,13 @@ button,input,select,textarea{font:inherit;color:inherit}
 .app{display:flex;min-height:100vh}
 .side{position:fixed;left:0;top:0;bottom:0;width:var(--side);background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:14px 0;gap:6px;z-index:20}
 .side .sp{flex:1}
+#more-pages{display:contents}
+#more-nav{display:none}
+:where(button,a,[tabindex]):focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+@media (min-width:761px) and (max-height:560px){
+  .side{overflow-y:auto}
+  .nav{flex-shrink:0}
+}
 .nav{width:42px;height:42px;border-radius:12px;border:0;background:transparent;color:#4b5563;display:flex;align-items:center;justify-content:center;cursor:pointer;position:relative;transition:.15s}
 .nav:hover{background:var(--graybg)}
 .nav.active{background:var(--accent);color:#fff;box-shadow:0 4px 12px rgba(37,99,235,.35)}
@@ -76,7 +83,8 @@ label.f:first-child{margin-top:0}
 .tools .l,.tools .r{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .tools select{width:130px}
 .tools input[type=text]{width:180px}
-.tablewrap{overflow:visible;border:1px solid var(--line);border-radius:var(--r)}
+.table-state{padding:36px 12px;background:#f8fafc;color:var(--muted);border-radius:var(--r);text-align:center;overflow-wrap:anywhere}
+.tablewrap{overflow-x:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r)}
 table{width:100%;border-collapse:collapse;table-layout:auto}
 .tablewrap th:first-child{border-top-left-radius:var(--r)}.tablewrap th:last-child{border-top-right-radius:var(--r)}
 th{background:#f6f8fb;color:var(--muted);font-weight:500;font-size:12px;text-align:center;padding:10px 8px;white-space:nowrap;border-bottom:1px solid var(--line)}
@@ -177,10 +185,22 @@ input[type=checkbox]{width:15px;height:15px;accent-color:var(--accent);cursor:po
 /* responsive */
 @media (max-width:1100px){.g4{grid-template-columns:repeat(2,minmax(0,1fr))}.split{grid-template-columns:1fr}}
 @media (max-width:1000px){.cols2{grid-template-columns:1fr}}@media (max-width:760px){
-  .side{top:auto;left:0;right:0;bottom:0;width:100%;height:56px;flex-direction:row;justify-content:space-around;padding:0 6px;border-right:0;border-top:1px solid var(--line)}
-  .side .sp{display:none}
-  .nav[data-tip]:hover::after{display:none}
-  .main{margin-left:0;padding:14px 12px 76px}
+  :root{--dock:calc(62px + env(safe-area-inset-bottom,0px))}
+  html{scroll-padding-bottom:var(--dock)}
+  .side{top:auto;right:0;width:100%;height:var(--dock);flex-direction:row;padding:4px 8px calc(4px + env(safe-area-inset-bottom,0px));gap:4px;border-right:0;border-top:1px solid var(--line)}
+  .side .sp,.nav[data-tip]:hover::after{display:none}
+  #more-nav{display:flex}
+  .side>.nav{flex:1;flex-direction:column;height:48px;gap:2px;font-size:11px}
+  .side>.nav::before{content:attr(data-short);order:1}
+  .side .nav.active{color:var(--accent-h);background:#eef4ff;box-shadow:none}
+  #more-pages{display:none;position:absolute;bottom:calc(100% + 6px);right:8px;max-height:calc(100dvh - var(--dock) - 20px);overflow-y:auto;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:6px;box-shadow:0 6px 24px #11182722}
+  #more-nav[aria-expanded="true"]+#more-pages{display:block}
+  #more-pages .nav{width:160px;height:46px;justify-content:flex-start;padding:0 14px;gap:12px}
+  #more-pages .nav::before{content:attr(data-tip);order:1}
+  #logout{color:var(--err)}
+  .main{margin-left:0;padding:14px 12px calc(var(--dock) + 16px)}
+  .pager .mid{gap:4px}
+  .pager .btn{padding:0 9px}
   .g4,.g3,.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
   .tools select,.tools input[type=text]{width:100%}
   .tools .l{width:100%}
@@ -259,7 +279,7 @@ input[type=checkbox]{width:15px;height:15px;accent-color:var(--accent);cursor:po
 .gen-go{margin-top:16px;height:42px;font-size:14px;font-weight:600}
 @media(max-width:1100px){
   .split.gen{grid-template-columns:1fr}
-  .main.gen-fill{height:auto;min-height:100vh;overflow:visible;padding-bottom:76px}
+  .main.gen-fill{height:auto;min-height:100vh;overflow:visible;padding-bottom:calc(var(--dock,60px) + 16px)}
   .main.gen-fill .split.gen{flex:none;min-height:0}
   .split.gen>.card{overflow:visible}
   .genform,.gengallery .jobs{overflow:visible}
@@ -317,6 +337,17 @@ input[type=checkbox]{width:15px;height:15px;accent-color:var(--accent);cursor:po
 .acc-table td{vertical-align:middle}
 
 /* settings tabs */
+.stab-body,.stab-cards>.card{min-width:0}
+.stab-cards .toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+#ksum{font-size:12px;color:var(--muted)}
+.key-table{min-width:680px}
+.key-table .acts{min-width:180px}
+.key-table .ab{white-space:nowrap}
+.key-table .ab[data-a="resolve"]{background:var(--warnbg);color:var(--warn)}
+@media (max-width:760px){
+  .key-table .ab{min-height:36px}
+  .modal .foot{flex-wrap:wrap}
+}
 .stabs-layout{display:grid;grid-template-columns:240px minmax(0,1fr);gap:20px;align-items:start}
 .stabs{position:sticky;top:16px;display:flex;flex-direction:column;gap:4px;padding:8px;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 1px 2px rgba(15,23,42,.04)}
 .stab{position:relative;display:flex;align-items:center;gap:12px;width:100%;padding:10px 12px;border:0;border-radius:10px;background:transparent;text-align:left;cursor:pointer;transition:background .15s,color .15s}
@@ -350,13 +381,13 @@ input[type=checkbox]{width:15px;height:15px;accent-color:var(--accent);cursor:po
 .stab-cards .form-grid.two .span2{grid-column:auto}
 .stab-panel .r2-section{margin-top:0}
 @media (max-width:1000px){
-  .stabs-layout{grid-template-columns:1fr;gap:14px}
+  .stabs-layout{grid-template-columns:minmax(0,1fr);gap:14px}
   .stabs{position:static;flex-direction:row;overflow-x:auto;padding:6px;scrollbar-width:none}
   .stabs::-webkit-scrollbar{display:none}
   .stab{flex:none;width:auto;padding:7px 12px 7px 8px}
   .stab .ic{width:28px;height:28px}
   .stab small{display:none}
   .stab.on::before{display:none}
-  .stab-cards{grid-template-columns:1fr}
+  .stab-cards{grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:600px){.stab-cards .form-grid.two{grid-template-columns:1fr}}

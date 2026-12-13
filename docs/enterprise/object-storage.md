@@ -42,7 +42,7 @@ Schema 14 新增两张表：
 | `object_storage_configs` | `id`、完整配置密文 `config_enc`、`active`、`checked_at`、`created_at`。部分唯一索引保证最多一个启用版本。 |
 | `media_objects` | `filename` 主键、`config_id` 外键、唯一 `object_key`、状态、创建/到期时间、下次清理时间、清理次数、字节数、MIME、测试标记、脱敏错误、删除时间。 |
 
-SQLite 自动执行增量迁移；PostgreSQL 执行 Alembic `003_object_storage`。历史表和记录保留，新表初始为空、存储默认关闭。旧配置不会被误当成已经检测成功。SQLite → PostgreSQL 脚本要求先把 SQLite 副本升级至 v14，再整体迁移，包含加密存储配置及待清理台账。
+SQLite 自动执行增量迁移至 schema 16；PostgreSQL 执行 Alembic `004_media_owners` 和 `005_success_accounting`。历史表和记录保留，历史文件不强填归属。用量期初表从已有数据库 Key 复制，存储默认关闭。旧配置不会被误当成已经检测成功。SQLite → PostgreSQL 脚本兼容 v14、v15、v16，建议先把 SQLite 副本升级至 schema 16，再整体迁移，包含加密存储配置、媒体归属、用量期初快照及待清理台账。
 
 升级前停止服务，执行：
 
@@ -76,3 +76,5 @@ docker compose --env-file .env.production up -d
 | `POST /api/storage/cleanup` | 执行一批到期文件清理，最多 100 个 |
 
 配置字段：`endpoint`、`bucket`、`prefix`、`public_base`、`access_key`、`secret_key`、可选 `source_id`。接口从不返回完整密钥。创建配置、启用、停用、手动清理记录管理员审计事件。
+
+本地媒体开启 MEDIA_AUTH_REQUIRED 时，新文件只有所属调用方及管理员可访问。关闭时沿用公开链接规则。受管文件在归属登记完成前不可下载。OSS 对象的公开 URL 不经过网关逐次校验，转发后仍可能被其他人打开。

@@ -271,7 +271,7 @@ def test_legacy_migration_preserves_accounts_encrypts_proxies_and_is_repeatable(
     assert store.get_cookies(aid)[0]['hatch_sess'] == 'old-session'
     with get_db() as conn:
         assert conn.execute('SELECT COUNT(*) FROM proxies').fetchone()[0] == 1
-        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '14'
+        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '16'
 
 
 def test_explicit_recovery_validates_subscription_and_persists_safe_diagnostics(runtime):
@@ -370,3 +370,39 @@ def test_account_actions_revalidate_old_unknown_workspace_state(runtime, monkeyp
         assert 'private subscription failure' not in str(item)
     assert (store.pick_account() is not None) is subscription_ok
     assert Probe.closed == 1
+
+
+@pytest.mark.parametrize('scenario', ['supported', 'unsupported', 'offline', 'busy'])
+def test_quota_job_preserves_account_validity(runtime, monkeypatch, scenario):
+    from app import jobs_keepalive
+
+    client, _, _ = runtime
+    aid = imported(client)['items'][0]['id']
+    before = store.get(aid)
+    calls = []
+
+    def read_quota(account):
+        calls.append(account)
+        assert service.scheduler.account_active(account)
+        if scenario == 'offline':
+            raise TimeoutError('offline')
+        if scenario == 'unsupported':
+            return {'found': False, 'message': 'unsupported'}
+        return {'found': True, 'data': {'credits': 0}}
+
+    monkeypatch.setattr(service, 'quota', read_quota)
+    if scenario == 'busy':
+        with service.scheduler.maintenance([aid]):
+            result = jobs_keepalive._run_one_local('quota', aid)
+        assert not calls
+    else:
+        result = jobs_keepalive._run_one_local('quota', aid)
+        assert calls == [aid]
+    assert result['ok'] == (scenario == 'supported')
+    after = store.get(aid)
+    for field in ('ok', 'status', 'auth_status', 'last_checked_at'):
+        assert before.get(field) == after.get(field)
+    if scenario == 'supported':
+        assert result['credits'] == 0
+        assert store.get_public(aid)['quota'] == result['quota']
+    assert not service.scheduler.account_active(aid)

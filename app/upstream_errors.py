@@ -13,6 +13,8 @@ class UpstreamHTTPError(MuseGenerationError):
 
 
 def retry_seconds(value: str | None) -> int:
+    if value is None:
+        return 60
     try:
         seconds = float(value)
     except (TypeError, ValueError):

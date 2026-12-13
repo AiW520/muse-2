@@ -67,8 +67,9 @@ def test_import_corruption_rolls_back_and_original_file_is_preserved(storage,tmp
 def test_schema_migration_is_repeatable(storage):
     init_db();init_db()
     with get_db() as conn:
-        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]=='14'
+        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]=='16'
         assert conn.execute('SELECT COUNT(*) FROM schema_migrations WHERE version=14').fetchone()[0]==1
+        assert conn.execute('SELECT COUNT(*) FROM schema_migrations WHERE version=15').fetchone()[0]==1
 
 
 def test_future_sqlite_version_refuses_downgrade_before_writes(tmp_path, monkeypatch):
@@ -76,11 +77,11 @@ def test_future_sqlite_version_refuses_downgrade_before_writes(tmp_path, monkeyp
     monkeypatch.setattr(config, '_base_settings', lru_cache(maxsize=1)(lambda:cfg))
     init_db()
     with get_db() as conn:
-        conn.execute("UPDATE meta SET value='15' WHERE key='schema_version'")
+        conn.execute("UPDATE meta SET value='17' WHERE key='schema_version'")
     with pytest.raises(RuntimeError, match='禁止降级'):
         init_db()
     with get_db() as conn:
-        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '15'
+        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '17'
 
 
 def test_postgres_instance_lock_is_cross_process(storage):
@@ -127,10 +128,18 @@ def test_sqlite_to_postgres_preserves_keys_ciphertext_and_sequences(storage,tmp_
     monkeypatch.setattr(config,'_base_settings',lru_cache(maxsize=1)(lambda:sqlite_cfg))
     init_db()
     key=api_keys.create_key(name='retained',quota_total=9)
+    deleted = api_keys.create_key()
+    api_keys.delete_key(deleted['id'])
+    from app import usage
+    row = api_keys.lookup_by_token(key['token'])
+    with get_db() as conn:
+        usage.reserve(conn, row, 'muse-spark', 'stream_pre_import', 'stream')
     aid=store.add_account(cookies={'hatch_sess':'retain-cookie'})['id']
     pid=proxies.create('retained',{'server':'http://proxy.invalid:80','password':'retain-proxy-password'})
     configure([aid],proxy_id=pid,change_proxy=True)
     task,_=tasks.create('image','retained-task')
+    from app import media_access
+    media_access.register('retained.png', 'key:' + str(key['id']))
     from app import object_storage
     oss = object_storage.save_config({'endpoint':'https://oss-cn-hangzhou.aliyuncs.com', 'bucket':'retained-bucket', 'access_key':'retain-oss-id', 'secret_key':'retain-oss-key'})
     object_storage._register('retained.png', oss['id'], object_storage._config(object_storage.get_config(oss['id'])), 12, 'image/png')
@@ -140,10 +149,129 @@ def test_sqlite_to_postgres_preserves_keys_ciphertext_and_sequences(storage,tmp_
     assert source.read_bytes()==before
     monkeypatch.setattr(config,'_base_settings',lru_cache(maxsize=1)(lambda:storage))
     assert api_keys.lookup_by_token(key['token'])['id']==key['id']
-    assert api_keys.create_key(name='next')['id']>key['id']
+    assert api_keys.list_keys()[0]['reserved'] == 1
+    assert api_keys.create_key(name='next')['id'] > deleted['id']
     assert store.get_cookies(aid)[0]['hatch_sess']=='retain-cookie'
     assert store.get_proxy(aid)['password']=='retain-proxy-password'
     assert tasks.get(task['id'])['prompt']=='retained-task'
+    assert media_access.owner('retained.png') == 'key:' + str(key['id'])
     assert object_storage.lookup('retained.png')['config_id'] == oss['id']
     assert object_storage._config(object_storage.get_config(oss['id']))['secret_key'] == 'retain-oss-key'
     with pytest.raises(ValueError,match='业务数据'):migrate(source,target,apply=True)
+
+
+def test_v14_to_v16_legacy_history_and_media_gaps(tmp_path, monkeypatch):
+    from app import media_access
+
+    cfg = config.Settings(_env_file=None, database_url='sqlite:///' + str(tmp_path / 'v14.db'))
+    monkeypatch.setattr(config, '_base_settings', lru_cache(maxsize=1)(lambda: cfg))
+    init_db()
+    old, _ = tasks.create('image', 'pre-upgrade')
+    with get_db() as conn:
+        conn.execute("DROP TABLE usage_reservations")
+        conn.execute("DROP TABLE usage_baselines")
+        conn.execute("DROP TABLE media_owners")
+        conn.execute("DROP INDEX idx_call_logs_task")
+        conn.execute("DELETE FROM schema_migrations WHERE version>=15")
+        conn.execute("UPDATE meta SET value='14' WHERE key='schema_version'")
+    init_db()
+    assert tasks.get(old['id'])['owner_id'] == 'legacy-admin'
+    assert media_access.owner('pre-upgrade.png') is None
+    media_access.register('m15-new.png', 'key:13')
+    init_db()
+    assert media_access.owner('m15-new.png') == 'key:13'
+    with get_db() as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '16'
+
+
+def test_task_log_transaction_and_late_progress(storage):
+    from app.call_log import write_call_log
+
+    def abort(conn, tid):
+        write_call_log(connection=conn, method='POST', path='/v1/videos',
+                       api_type='video', upstream_task_id=tid)
+        raise RuntimeError("interrupted admission")
+
+    with pytest.raises(RuntimeError, match="interrupted admission"):
+        tasks.create('video', 'fail', on_create=abort)
+    with get_db() as conn:
+        assert conn.execute('SELECT COUNT(*) FROM call_logs').fetchone()[0] == 0
+    assert not tasks.list_tasks()
+    task, _ = tasks.create('video', 'done')
+    tid = task['id']
+    write_call_log(method='POST', path='/v1/videos', api_type='video', upstream_task_id=tid)
+    tasks.update(tid, status='completed', progress=100, log_status=200)
+    tasks.update(tid, status='failed', error='late', log_status=503)
+    tasks.update(tid, progress=5)
+    final = tasks.get(tid)
+    assert final['status'] == 'completed' and final['progress'] == 100
+    with get_db() as conn:
+        assert conn.execute("SELECT status FROM call_logs WHERE upstream_task_id=?", (tid,)).fetchone()[0] == 200
+
+
+def test_usage_migration_retains_counters_and_legacy_ownership(database_url, monkeypatch):
+    cfg = config.Settings(_env_file=None, database_url=database_url)
+    monkeypatch.setattr(config, '_base_settings', lru_cache(maxsize=1)(lambda: cfg))
+    if database_url.startswith('postgres'):
+        from alembic import command
+        from alembic.config import Config
+
+        command.upgrade(Config('alembic.ini'), '003_object_storage')
+    else:
+        init_db()
+        with get_db() as conn:
+            conn.execute("DROP TABLE usage_reservations")
+            conn.execute("DROP TABLE usage_baselines")
+            conn.execute("DELETE FROM schema_migrations WHERE version=16")
+            conn.execute("UPDATE meta SET value='15' WHERE key='schema_version'")
+    old, _ = tasks.create('image', 'historic')
+    with get_db() as conn:
+        conn.execute("""INSERT INTO api_keys(name,token_hash,token_prefix,kind,enabled,quota_total,
+                        quota_used,daily_limit,daily_used,daily_reset_on)
+                        VALUES ('legacy','test-hash','test','user',0,NULL,7,0,2,'2026-12-12')""")
+    init_db()
+    with get_db() as conn:
+        conn.execute("UPDATE api_keys SET quota_used=8")
+    init_db()
+    assert tasks.get(old['id'])['owner_id'] == 'legacy-admin'
+    with get_db() as conn:
+        row = conn.execute('SELECT * FROM usage_baselines').fetchone()
+        assert (row['quota_used'], row['daily_used'], row['daily_reset_on']) == (7, 2, '2026-12-12')
+        assert conn.execute('SELECT quota_used FROM api_keys').fetchone()[0] == 8
+        assert conn.execute('SELECT COUNT(*) FROM usage_reservations').fetchone()[0] == 0
+        assert conn.execute('SELECT COUNT(*) FROM schema_migrations WHERE version=16').fetchone()[0] == 1
+
+
+@pytest.mark.parametrize('version', [14, 15])
+def test_pre_accounting_sqlite_import_backfills_opening_balance(storage, tmp_path, monkeypatch, version):
+    if not storage.database_url.startswith('postgres'):
+        pytest.skip('PostgreSQL import target')
+    from app import api_keys, media_access
+    from scripts.migrate_postgres import migrate
+
+    source = tmp_path / 'historic.db'
+    cfg = config.Settings(_env_file=None, database_url='sqlite:///' + str(source))
+    monkeypatch.setattr(config, '_base_settings', lru_cache(maxsize=1)(lambda: cfg))
+    init_db()
+    key = api_keys.create_key()
+    media_access.register('historic.png', f"key:{key['id']}")
+    with get_db() as conn:
+        conn.execute('DROP TABLE usage_reservations')
+        conn.execute('DROP TABLE usage_baselines')
+        if version == 14:
+            conn.execute('DROP TABLE media_owners')
+            conn.execute('DROP INDEX idx_call_logs_task')
+        conn.execute('DELETE FROM schema_migrations WHERE version>?', (version,))
+        conn.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(version),))
+        conn.execute("UPDATE api_keys SET quota_used=9, daily_used=3, daily_reset_on='2026-12-12'")
+    assert migrate(source, storage.database_url)['source_version'] == version
+    assert migrate(source, storage.database_url, apply=True)['applied']
+    monkeypatch.setattr(config, '_base_settings', lru_cache(maxsize=1)(lambda: storage))
+    init_db()
+    with get_db() as conn:
+        balance = conn.execute('SELECT * FROM usage_baselines WHERE key_id=?', (key['id'],)).fetchone()
+        assert (balance['quota_used'], balance['daily_used'], balance['daily_reset_on']) == (9, 3, '2026-12-12')
+        assert conn.execute('SELECT COUNT(*) FROM usage_reservations').fetchone()[0] == 0
+    assert media_access.owner('historic.png') == (f"key:{key['id']}" if version == 15 else None)

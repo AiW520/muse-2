@@ -1,4 +1,4 @@
-# 部署、迁移与恢复（2026-12-09）
+# 部署、迁移与恢复（2026-12-13）
 
 当前支持 SQLite 或 PostgreSQL 核心网关，可选 Redis 容量租约，**只允许一个服务 Worker**。Vue、多租户与可恢复执行队列尚未完成。此文不构成生产容量保证。
 
@@ -43,7 +43,7 @@ curl -f http://127.0.0.1:8090/readyz
 
 ## SQLite → PostgreSQL
 
-先停止旧实例，备份 SQLite、媒体和原始环境密钥。在副本上完成 SQLite v14 升级，确保历史 `engine_tasks.json` 已导入。迁移脚本只读源文件，目标必须没有业务数据，不支持在线双写或合并已有目标。
+先停止旧实例，备份 SQLite、媒体和原始环境密钥。在副本上完成 SQLite schema 16 升级，确保历史 `engine_tasks.json` 已导入。迁移脚本只读源文件，目标必须没有业务数据，不支持在线双写或合并已有目标。
 
 ```sh
 .venv/bin/python -m scripts.backup_local
@@ -78,7 +78,7 @@ docker compose --env-file .env.deployment start gateway
 
 恢复到独立的新部署与空数据库，使用原密钥和匹配的源码版本；保持网关停止，再用 `pg_restore --exit-on-error --single-transaction` 恢复数据，将媒体目录恢复到网关数据卷并校正 UID 10001 权限。确认数据库、Key 鉴权、账号凭证解密、任务/媒体对应关系后再切流。不要向正在服务或已有业务数据的数据库执行覆盖恢复。Redis 租约不应从旧快照恢复到新部署，使用独立空 Redis/命名空间；等待并核实旧实例所有上游执行已经结束。
 
-SQLite 备份恢复继续使用 `scripts.backup_local`；恢复旧代码必须恢复与其匹配的整套备份，不能只换二进制或降级 schema。数据库迁移脚本及重复执行已测试；完整生产灾难恢复演练尚未完成。
+SQLite 备份恢复继续使用 `scripts.backup_local`；恢复旧代码必须恢复与其匹配的整套备份，不能只换二进制或降级 schema。数据库迁移脚本及重复执行已测试；本地隔离恢复已验证，生产规模的恢复时长尚未测量。
 
 ## 验证命令
 
@@ -95,3 +95,35 @@ git diff --check
 压测在临时数据目录运行，使用本地 HTTP 模拟上游，不调用真实 Muse。报告包含 100/500/1000 客户端的吞吐、延迟、排队、错误及资源；ASGI 客户端和模拟上游与网关同进程，不能据此推断生产网络或真实上游并发。
 
 对象存储配置、12 小时清理与升级/回滚限制见 [阿里云 OSS 媒体存储](object-storage.md)。
+
+## Schema 16 和用量开关
+
+1. 先停准入、排空队列和流式请求，停止旧实例，备份数据库、媒体、配置及原加密密钥。SQLite 在副本上启动迁移，PostgreSQL 从 003 经 004 到 005。只读导入接受 SQLite 14、15、16，仍要求空目标。
+2. 核对 meta.schema_version 为 16，schema_migrations 含 15 和 16。首次迁移后、产生新流量前核对 usage_baselines 与用户 Key 的累计、日用量和重置日期。旧任务保持 legacy-admin，历史文件不臆造 owner_id。核对历史文件读取、旧客户端轮询和 Key ID 序列。旧程序不能混跑。
+3. 默认 SUCCESS_ACCOUNTING_ENABLED=false。已批准实现和双库验证，未授权生产切换。开关由部署环境传入，修改后需要重启。启用前核实上游结果证据的来源，并演练断线、重启和未知预占的人工处置。
+4. 回切先停止准入，核查 usage_reservations 中 reserved 和 unknown，排空或依据证据核实。回切到关闭开关的本版仍识别在途预占。若必须降级，先对账并保存新增流水和 OSS 台账，恢复配套快照及旧二进制，避免丢失快照后新写入。
+
+## 发布候选的隔离验收
+
+在本机 Unix Docker 上运行。先创建独立的候选镜像标签，避免覆盖当前运行版本。Docker Hub 可用时直接使用默认的 `python:3.12-slim`、`postgres:15`、`redis:7-alpine`。网络受限时可以使用下面已测的 Docker 官方镜像副本。PostgreSQL 15 在本次测试机已有本地缓存。
+
+```sh
+export PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.12-slim
+export POSTGRES_IMAGE=postgres:15
+export REDIS_IMAGE=public.ecr.aws/docker/library/redis:7-alpine
+export GATEWAY_IMAGE="muse-gateway:rc-$(git rev-parse --short HEAD)"
+docker pull "$PYTHON_IMAGE"
+docker image inspect "$POSTGRES_IMAGE" >/dev/null || docker pull "$POSTGRES_IMAGE"
+docker pull "$REDIS_IMAGE"
+docker build --build-arg PYTHON_IMAGE="$PYTHON_IMAGE" -t "$GATEWAY_IMAGE" .
+.venv/bin/python -m scripts.verify_release --image "$GATEWAY_IMAGE" --postgres "$POSTGRES_IMAGE" --redis "$REDIS_IMAGE"
+```
+
+`verify_release` 使用两个随机 Compose 项目、随机本机端口和一次性配置，跳过生产数据和真实账号。先用关闭成功计次的默认策略启动，写入测试任务、PNG、加密配置和一笔未完成的流式预占。停网关后分别用 pg_dump 和 tar 备份数据库和媒体，使用复制的环境配置恢复至空卷和全新 Redis。检查原 Key、任务、媒体字节和加密配置，开启成功计次核实中断用量，关闭开关重建网关后复查。脚本只清理自己创建的临时项目和卷。备份留在内存，只适用于这组小型测试数据。
+
+### 切流前检查
+
+- 使用目标平台和正式配置复测。固定已通过验收的网关镜像摘要，保留上一版镜像和快照。将对应的 `GATEWAY_IMAGE`、`POSTGRES_IMAGE`、`REDIS_IMAGE` 写入部署专用环境，使用 `docker compose --env-file .env.deployment up -d --no-build --pull never` 启动已在本地备妥的镜像，避免验收后重新解析依赖。
+- 核对 Schema 16 和期初快照，确认网关单实例、反向代理 HTTPS、SSE 实时输出、数据库及 Redis 就绪。检查实际授权号池，空池也可能通过 `/readyz`。
+- 在批准的测试额度内验收真实文本、流式中断、图片与视频，核对交付内容、任务状态、用量和调用日志。若启用 OSS，独立验证上传、公开直链、到期状态和对象清理，见[存储手册](object-storage.md)。
+- 初次发布保持成功计次关闭。真实异常分类、对账依据及处理责任人确认后再决定启用。任一必要检查失败均暂停切流，按上文的排空、核账和快照方案回退。

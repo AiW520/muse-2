@@ -9,13 +9,25 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from app import task_repository
 from app.auth_admin import require_admin
 from app.db import get_db
 
 router = APIRouter(prefix="/records", tags=["records"])
 
 
-def _row_public(row: Any) -> dict[str, Any]:
+def _page_items(conn, logs):
+    tasks = task_repository.for_logs(conn, logs)
+    ids = list({str(task["account"]) for task in tasks.values() if task.get("account")})
+    labels = {}
+    if ids:
+        marks = ",".join("?" for _ in ids)
+        rows = conn.execute(f"SELECT id,label,name FROM pool_accounts WHERE id IN ({marks})", ids)
+        labels = {row["id"]: row["label"] or row["name"] or "" for row in rows}
+    return [_row_public(row, tasks.get(row["upstream_task_id"], {}), labels) for row in logs]
+
+
+def _row_public(row: Any, task: dict[str, Any], labels: dict[str, str]) -> dict[str, Any]:
     d = dict(row)
     media = None
     raw = d.get("media_urls")
@@ -42,9 +54,7 @@ def _row_public(row: Any) -> dict[str, Any]:
     latency = d.get("latency_ms")
     if d.get("upstream_task_id"):
         try:
-            from app.muse_engine import tasks as task_store
-
-            t = task_store.get_task(str(d["upstream_task_id"])) or {}
+            t = task
             url = t.get("url")
             if not url and isinstance(t.get("result"), dict):
                 url = t["result"].get("url")
@@ -52,20 +62,14 @@ def _row_public(row: Any) -> dict[str, Any]:
                 media = [url]
             acc_id = str(t.get("account") or d.get("account") or "")
             if acc_id and not account:
-                try:
-                    from app.pool import store as pool_store
-
-                    row = pool_store.get(acc_id) or {}
-                    account = row.get("label") or row.get("name") or ""
-                except Exception:
-                    account = ""
+                account = labels.get(acc_id, "")
             status = str(t.get("status") or "")
+            done = status in ("completed", "succeeded", "success", "done")
             if isinstance(t.get("log"), list) and t.get("log"):
                 log = t["log"]
             if isinstance(t.get("attempts"), list) and t.get("attempts"):
                 attempts = t["attempts"]
             if not attempts and status:
-                done = status in ("completed", "succeeded", "success", "done")
                 elapsed_s = float(t.get("elapsed") or 0)
                 attempts = [
                     {
@@ -86,10 +90,15 @@ def _row_public(row: Any) -> dict[str, Any]:
                 created_ms = int((t.get("created_at") or 0) * 1000)
                 updated_ms = int((t.get("updated_at") or 0) * 1000) or created_ms
                 elapsed_s = float(t.get("elapsed") or 0)
+                message = "任务进行中"
+                if done:
+                    message = f"完成 · 用时 {elapsed_s:.1f}s"
+                elif status == "failed":
+                    message = f"失败：{t.get('error') or ''}"
                 log = [
                     {"t": created_ms, "lv": "info", "msg": "任务已创建（排队）"},
                     {"t": updated_ms, "lv": "info" if status != "failed" else "err",
-                     "msg": (f"完成 · 用时 {elapsed_s:.1f}s" if status != "failed" else f"失败：{t.get('error') or ''}")[:200]},
+                     "msg": message[:200]},
                 ]
             elapsed = t.get("elapsed")
             if elapsed:
@@ -185,7 +194,7 @@ def _status_bucket(status: int | None) -> str:
 
 
 @router.get("")
-async def list_records(
+def list_records(
     request: Request,
     status: str = Query(default="all"),  # all|success|failed|running
     api_type: str = Query(default=""),
@@ -246,7 +255,7 @@ async def list_records(
             """,
             [*args, page_size, offset],
         ).fetchall()
-    items = [_row_public(r) for r in rows]
+        items = _page_items(conn, rows)
     for it in items:
         it["status_bucket"] = _status_bucket(it.get("status"))
     return {
@@ -260,15 +269,15 @@ async def list_records(
 
 
 @router.get("/{record_id}")
-async def get_record(record_id: int, request: Request):
+def get_record(record_id: int, request: Request):
     require_admin(request)
     with get_db() as conn:
         row = conn.execute(
             "SELECT * FROM call_logs WHERE id=?", (record_id,)
         ).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail={"error": "not_found"})
-    item = _row_public(row)
+        if not row:
+            raise HTTPException(status_code=404, detail={"error": "not_found"})
+        item = _page_items(conn, [row])[0]
     item["status_bucket"] = _status_bucket(item.get("status"))
     return {"ok": True, "item": item}
 
@@ -287,9 +296,9 @@ async def delete_records(body: DeleteBody, request: Request):
     skip = " AND status IS NOT NULL"
     extra = ""
     extra_args: list[Any] = []
-    if (body.exclude_api_type or "").strip():
+    if excluded := (body.exclude_api_type or "").strip():
         extra = " AND COALESCE(api_type,'') != ?"
-        extra_args.append(body.exclude_api_type.strip())
+        extra_args.append(excluded)
     with get_db() as conn:
         if body.mode == "failed":
             cur = conn.execute(

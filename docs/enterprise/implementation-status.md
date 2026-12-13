@@ -22,7 +22,7 @@
 
 ## 数据库设计与升级
 
-SQLite schema 14；PostgreSQL Alembic `001_postgres_baseline` → `002_durable_tasks` → `003_object_storage`。保留原业务表名称，未为了贴近参考项目而直接破坏已有接口。
+SQLite schema 16；PostgreSQL Alembic `001_postgres_baseline` → `002_durable_tasks` → `003_object_storage` → `004_media_owners` → `005_success_accounting`。保留原业务表名称，未为了贴近参考项目而直接破坏已有接口。
 
 | 表 | 当前用途 / 迁移 |
 | --- | --- |
@@ -31,11 +31,13 @@ SQLite schema 14；PostgreSQL Alembic `001_postgres_baseline` → `002_durable_t
 | `account_groups` / `account_group_members` | 管理分组、多对多外键；不是租户权限边界 |
 | `api_keys` | Key 哈希、模型约束、日/总调用额度；PG 事务行锁防止超扣 |
 | `tasks` | id、kind、status、创建/更新时间、owner_id、request_key/hash、worker_id、version、payload_json；请求标识唯一，状态/归属索引 |
+| `media_owners` | 本地文件名和调用者标识，历史文件保留旧规则 |
+| `usage_baselines` / `usage_reservations` | 迁移期初值及异步、流式请求的预占状态与受理日期 |
 | `call_logs` / `audit_logs` | 调用和管理操作记录；不包含完整凭证 |
 | `app_settings` | 配置及加密敏感设置；新增并发项旧库缺失时使用默认值 8 |
 | `schema_migrations` / `meta` | 版本和一次性 JSON 导入标记；原文件保留，损坏则回滚并停止启动 |
 
-`tasks.owner_id` 历史值为 `legacy-admin`，当前不构成权限隔离。新表可重复迁移；SQLite→PG 工具预检原密钥、空目标、任务历史，事务复制并核对行数及自增序列。`users`、独立 `account_credentials`、租户 `usage_logs/system_settings` 仍未落地。
+`tasks.owner_id` 历史值为 `legacy-admin`，这批旧任务仍沿用兼容读取。新任务按 Key 隔离，新本地文件遵循媒体鉴权开关。新表可重复迁移；SQLite→PG 工具预检原密钥、空目标、任务历史，事务复制并核对行数及自增序列。`users`、独立 `account_credentials`、租户 `usage_logs/system_settings` 仍未落地。
 
 **禁止新旧版本混跑和直接回滚二进制。** 回退必须使用对应源码及升级前数据库、环境密钥、媒体整体备份。任务执行输入仍在内存，任务表不等于可靠消息队列，尚未实现事务 outbox 与跨 Worker 计费/提交原子性。
 

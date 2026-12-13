@@ -9,8 +9,10 @@ import logging
 import threading
 import time
 import uuid
-from typing import Any, AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Generator
+from typing import Any
 from concurrent.futures import CancelledError, TimeoutError as FutureTimeout
+from fastapi.responses import JSONResponse
 from functools import partial
 
 from app.muse_engine.scheduler import NoAvailableAccounts, SchedulingError, scheduler
@@ -23,6 +25,7 @@ from app.muse_engine.engine import (
     MuseProxyError,
 )
 from app.pool import store as pool_store
+from app import usage
 
 logger = logging.getLogger("muse-proxy.muse_engine")
 
@@ -101,9 +104,7 @@ def engine_config() -> EngineConfig:
 def engine_backend() -> str:
     from app.config import get_settings
 
-    value = str(getattr(get_settings(), "engine_backend", "local") or "local").strip().lower()
-    # local is retained as the backward-compatible CDP spelling.
-    return "cdp" if value == "local" else value
+    return get_settings().effective_engine_backend
 
 
 def get_engine() -> Any:
@@ -151,8 +152,14 @@ async def run_generation_async(*args, **kwargs):
     # retains its account lease until it really finishes.
     model = args[1] if len(args) > 1 else kwargs.get('expect', 'image')
     from app.config import get_settings
+    from app.request_context import current
     settings = await asyncio.to_thread(get_settings)
-    return await asyncio.wrap_future(_submit_generation(partial(run_generation, *args, **kwargs), model=model, settings=settings))
+    identity = current.get()
+    owner_id = identity.principal if identity else 'admin-console'
+    return await asyncio.wrap_future(
+        _submit_generation(partial(run_generation, *args, owner_id=owner_id, **kwargs),
+                           model=model, settings=settings)
+    )
 
 
 
@@ -173,7 +180,7 @@ def _pick(force_rotate: bool = False, exclude_ids: set[str] | None = None) -> di
     preferred = _sticky_id
     # Protocol warm sticky remains a preference, never an eligibility bypass.
     # Busy accounts, cooldowns, daily quotas and minimum intervals all apply.
-    if engine_backend() == "protocol" and not force_rotate:
+    if cfg.effective_engine_backend == "protocol" and not force_rotate:
         from app.muse_engine.protocol_pool import has_warm_worker, warm_account_ids
         if not preferred or preferred in blocked or not has_warm_worker(preferred):
             preferred = next((aid for aid in warm_account_ids() if aid not in blocked), None)
@@ -278,7 +285,7 @@ def _note_account_failure(acc_id: str, exc: Exception) -> None:
     from app.db import get_db
     if isinstance(exc, UpstreamHTTPError) and exc.status_code == 429:
         with get_db() as conn:
-            conn.execute("UPDATE pool_accounts SET cooldown_until=?, auth_error='上游限流，请等待 Retry-After' WHERE id=?", (int(time.time()) + exc.retry_after, acc_id))
+            conn.execute("UPDATE pool_accounts SET cooldown_until=?, auth_error='上游限流，请等待 Retry-After' WHERE id=?", (int(time.time()) + (exc.retry_after or 60), acc_id))
         return
     if isinstance(exc, MuseProxyError):
         row = pool_store.get(acc_id) or {}
@@ -316,12 +323,11 @@ def _sync_chat_stream(
     timeout: int | None = None,
     timing: dict[str, Any] | None = None,
     cancelled: threading.Event | None = None,
-) -> Iterator[str]:
+    on_confirmed=None,
+) -> Generator[str, None, None]:
     engine = get_engine()
     engine.start()
     last_err: Exception | None = None
-    from app.config import get_settings
-    cfg2 = get_settings()
     max_attempts = 1  # Never retry a rejected upstream request on another account.
     tried_ids: set[str] = set()
     timing = timing if timing is not None else _new_request_timing()
@@ -337,7 +343,8 @@ def _sync_chat_stream(
             tried_ids.add(aid)
             timing["account_slot"] = _account_slot(aid)
             warm = False
-            if engine_backend() == "protocol":
+            protocol = engine_backend() == "protocol"
+            if protocol:
                 try:
                     from app.muse_engine.protocol_pool import has_warm_worker
                     warm = has_warm_worker(aid)
@@ -357,12 +364,14 @@ def _sync_chat_stream(
                 timeout=timeout,
                 account_id=aid,
                 timeline=timeline,
-                **({"proxy": _account_proxy(acc)} if engine_backend() == "protocol" else {}),
+                **({"on_confirmed": on_confirmed} if on_confirmed else {}),
+                **({"proxy": _account_proxy(acc)} if protocol else {}),
             ):
                 if not first_delta_set and delta:
                     timing["first_delta_ms"] = round((time.perf_counter() - t0) * 1000, 1)
                     first_delta_set = True
                 if cancelled is not None and cancelled.is_set():
+                    timing["interrupted"] = True
                     return
                 emitted = emitted or bool(delta)
                 yield delta
@@ -395,7 +404,7 @@ def _sync_chat_stream(
     raise last_err or MuseGenerationError("chat failed")
 
 
-async def chat_completions(body: dict[str, Any]) -> Any:
+async def chat_completions(body: dict[str, Any], *, on_stream_create=None) -> Any:
     """Return StreamingResponse-compatible async iterator OR dict for non-stream."""
     from fastapi.responses import StreamingResponse
 
@@ -444,21 +453,78 @@ async def chat_completions(body: dict[str, Any]) -> Any:
         pending.cancel()
         return False
 
-    def _producer() -> None:
-        iterator = _sync_chat_stream(prompt, timeout=timeout_i, timing=timing, cancelled=stopped)
-        try:
-            for delta in iterator:
-                if not _send(delta):
-                    break
-        finally:
-            iterator.close()
+    operation = "stream_" + uuid.uuid4().hex if on_stream_create else None
+    started = threading.Event()
 
-    future = _submit_generation(_producer, model='chat', settings=settings)
+    def _finish_stream(outcome, reason):
+        if not operation:
+            return
+        try:
+            usage.finish_stream(operation, outcome, reason)
+        except Exception as exc:
+            logger.exception("流式用量写入失败 operation=%s", operation)
+            usage.mark_unknown(operation, "terminal_write_failed:" + reason)
+            raise MuseGenerationError("流式用量状态待核实") from exc
+
+    def _producer() -> None:
+        started.set()
+        has_content = False
+        confirmed = False
+
+        def confirm():
+            nonlocal confirmed
+            confirmed = True
+
+        try:
+            iterator = _sync_chat_stream(
+                prompt, timeout=timeout_i, timing=timing, cancelled=stopped,
+                **({"on_confirmed": confirm} if operation else {}),
+            )
+            try:
+                for delta in iterator:
+                    has_content = has_content or bool(delta)
+                    if not _send(delta):
+                        timing["interrupted"] = True
+                        break
+            finally:
+                iterator.close()
+        except Exception as exc:
+            if confirmed:
+                _finish_stream("settled", "completed")
+            else:
+                _finish_stream(usage.failure_outcome(exc), "stream_error")
+            raise
+        if operation:
+            if confirmed:
+                _finish_stream("settled", "completed")
+            elif timing.get("interrupted"):
+                _finish_stream("unknown", "client_disconnected")
+            elif not has_content:
+                _finish_stream("released", "empty_stream")
+                raise MuseGenerationError("上游未返回有效内容")
+            else:
+                _finish_stream("settled", "completed")
+
+    if operation:
+        admission = asyncio.create_task(asyncio.to_thread(usage.start_stream, on_stream_create, operation))
+        try:
+            await asyncio.shield(admission)
+        except asyncio.CancelledError:
+            # Wait for the write before compensating. No work has been submitted.
+            await admission
+            await asyncio.to_thread(_finish_stream, "released", "not_admitted")
+            raise
+    try:
+        future = _submit_generation(_producer, model='chat', settings=settings)
+    except Exception:
+        await asyncio.to_thread(_finish_stream, "released", "not_admitted")
+        raise
 
     def _finished(done) -> None:
         nonlocal terminal_pending
-        if stopped.is_set():
+        if stopped.is_set() and not (operation and not started.is_set()):
             return
+        item: dict[str, Any] | None
         try:
             done.result()
         except BaseException as exc:
@@ -467,7 +533,20 @@ async def chat_completions(body: dict[str, Any]) -> Any:
             item = None
         # Completion can occur on the event-loop thread when queued work is
         # cancelled; never block that thread waiting for queue space.
-        pending = asyncio.run_coroutine_threadsafe(queue.put(item), loop)
+        async def deliver_terminal():
+            nonlocal item
+            if operation and not started.is_set():
+                try:
+                    await asyncio.to_thread(_finish_stream, "released", "cancelled_before_execution")
+                except MuseGenerationError:
+                    item = {"error": {"message": "任务未能启动，用量状态待核实",
+                                      "type": "server_error", "code": "usage_write_failed"}}
+            if not stopped.is_set():
+                await queue.put(item)
+
+        pending = asyncio.run_coroutine_threadsafe(deliver_terminal(), loop)
+        if operation and not started.is_set():
+            return  # A disconnected client must not cancel the accounting write.
         terminal_pending = pending
         if stopped.is_set():
             pending.cancel()
@@ -803,8 +882,6 @@ def _run_generation(
             return ""
 
     _log(f"开始生成 · {expect} · 提示词 {prompt[:60]}")
-    from app.config import get_settings
-    cfg2 = get_settings()
     max_attempts = 1  # A failed/ambiguous generation must not be submitted twice.
     tried_ids: set[str] = set()
     for attempt in range(max_attempts):
@@ -888,11 +965,14 @@ def _run_generation(
     raise last_err or MuseGenerationError(f"{expect} failed")
 
 
-def run_generation(*args, **kwargs):
+def run_generation(*args, owner_id=None, **kwargs):
     # Release upstream account before publishing. Storage errors must neither
     # invalidate an authorized account nor repeat a billable model request.
     from app.object_storage import publish
     result, account_id = _run_generation(*args, **kwargs)
+    if owner_id:
+        from app.media_access import register
+        register(result["filename"], owner_id)
     return publish(result), account_id
 
 
@@ -927,16 +1007,36 @@ def image_response(
 
 def _submit_media_task(worker, tid, *, model):
     from app.muse_engine import tasks as task_store
-    from app.call_log import finish_task_log
+
+    worker_started = threading.Event()
 
     def failed(exc):
-        task_store.update_task(tid, status="failed", error=str(exc), error_code=getattr(exc, "code", "scheduler_error"))
-        finish_task_log(tid, status=429 if isinstance(exc, SchedulingError) else 503, error=str(exc))
+        uncertain = worker_started.is_set()
+        status = getattr(exc, "status_code", 429) if isinstance(exc, SchedulingError) else 503
+        code = getattr(exc, "code", "scheduler_error")
+        message = "任务终态写入失败，请先核实结果" if uncertain else str(exc)
+        changes = {"status": "failed", "error": message, "error_code": code, "usage_uncertain": uncertain}
+        try:
+            task_store.update_task(tid, log_status=status, **changes)
+        except Exception:
+            # The log itself can be the failing write. End polling independently
+            # without releasing a potentially completed upstream operation.
+            logger.exception("任务和日志联合写入失败 task=%s", tid)
+            try:
+                task = task_store.update_task(tid, **changes)
+            except Exception:
+                logger.exception("任务终态写入失败 task=%s", tid)
+                usage.mark_unknown(tid, "scheduler_error")
+                return
+            if task and task["status"] == "failed":
+                from app.call_log import finish_task_log
+                finish_task_log(tid, status=status, error=message)
 
     try:
         def claimed_worker():
             import uuid
             if task_store.claim_task(tid, uuid.uuid4().hex):
+                worker_started.set()
                 worker()
         future = _submit_generation(claimed_worker, model=model)
     except BaseException:
@@ -951,7 +1051,7 @@ def _submit_media_task(worker, tid, *, model):
     future.add_done_callback(finished)
 
 
-def queue_image_task(**kwargs):
+def queue_image_task(**kwargs) -> JSONResponse:
     with _image_submission_lock:
         return _queue_image_task(**kwargs)
 
@@ -967,11 +1067,10 @@ def _queue_image_task(
     idempotency_key: str | None = None,
     idempotency_scope: str | None = None,
     on_admit=None,
-) -> dict[str, Any]:
-    import hashlib
-
+    on_create=None,
+    owner_id: str = "legacy-admin",
+) -> JSONResponse:
     from app.muse_engine import tasks as task_store
-    from fastapi.responses import JSONResponse
 
     if idempotency_key and len(idempotency_key) > 256:
         raise MuseGenerationError("Idempotency-Key too long")
@@ -980,17 +1079,31 @@ def _queue_image_task(
             (json.dumps([idempotency_scope, idempotency_key]) if idempotency_scope is not None else idempotency_key).encode()
         ).hexdigest() if idempotency_key else None
     )
-    request_hash = hashlib.sha256(
-        json.dumps(
-            {"prompt": api_prompt, "references": reference_images, "size": size},
-            sort_keys=True,
-            ensure_ascii=False,
-        ).encode()
-    ).hexdigest()
+    cfg = engine_config()
+    to = timeout or cfg.image_timeout
+    request_fields = {"prompt": api_prompt, "references": reference_images, "size": size}
+    requested_timeout = int(timeout) if timeout else None
+
+    def request_digest(fields):
+        return hashlib.sha256(json.dumps(fields, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    request_hash = "v2:" + request_digest({
+        **request_fields, "response_format": response_format, "timeout": requested_timeout,
+    }) if key_hash else None
 
     existing = task_store.find_image_request(key_hash) if key_hash else None
     if existing:
-        if existing.get("image_request_hash") != request_hash:
+        if existing.get("owner_id") not in (owner_id, "legacy-admin"):
+            raise MuseGenerationError("Idempotency-Key reused with different request")
+        stored_hash = existing.get("image_request_hash")
+        # Earlier tasks stored the format in the payload and did not retain timeout.
+        same_request = stored_hash == request_hash
+        if stored_hash and not stored_hash.startswith("v2:"):
+            same_request = (
+                stored_hash == request_digest(request_fields)
+                and (existing.get("response_format") or "url") == response_format
+            )
+        if not same_request:
             raise MuseGenerationError("Idempotency-Key reused with different request")
         return JSONResponse(
             status_code=202,
@@ -1006,36 +1119,40 @@ def _queue_image_task(
 
     if on_admit is not None:
         on_admit()
-    task = task_store.create_task("image", prompt)
-    tid = task["id"]
-    task_store.update_task(
-        tid,
+    task = task_store.create_task(
+        "image", prompt,
         api_prompt=api_prompt,
         size=size,
         response_format=response_format,
-        progress=0,
+        request_key=key_hash,
+        request_hash=request_hash,
+        owner_id=owner_id,
         image_request_key=key_hash,
         image_request_hash=request_hash,
+        on_create=on_create,
     )
-    cfg = engine_config()
-    to = timeout or cfg.image_timeout
+    tid = task["id"]
 
     def worker() -> None:
         timing = {"t0": time.time()}
-
+        generated = False
         try:
             res, acc_id = run_generation(
                 api_prompt,
                 "image",
                 to,
                 reference_images=reference_images,
+                owner_id=owner_id,
                 on_progress=lambda p: task_store.update_task(tid, progress=p),
                 on_acquired=lambda: task_store.update_task(tid, status="processing"),
             )
+            generated = True
             done_url = media_url(res["filename"])
             task_store.update_task(
                 tid,
                 status="completed",
+                log_status=200,
+                log_urls=[done_url],
                 progress=100,
                 account=acc_id,
                 elapsed=round(time.time() - timing["t0"], 1),
@@ -1048,20 +1165,16 @@ def _queue_image_task(
                     "path": res.get("path"),
                 },
             )
-            from app.call_log import finish_task_log
-
-            finish_task_log(tid, media_urls=[done_url], status=200)
         except Exception as exc:  # noqa: BLE001
             task_store.update_task(
                 tid,
                 status="failed",
+                usage_uncertain=generated or usage.failure_outcome(exc) == "unknown",
+                log_status=getattr(exc, "status_code", 429) if isinstance(exc, SchedulingError) else 502,
                 error=str(exc),
                 error_code=getattr(exc, "code", "muse_engine_error"),
                 elapsed=round(time.time() - timing["t0"], 1),
             )
-            from app.call_log import finish_task_log
-
-            finish_task_log(tid, status=429 if isinstance(exc, SchedulingError) else 502, error=str(exc))
 
     _submit_media_task(worker, tid, model='image')
     return JSONResponse(
@@ -1083,30 +1196,38 @@ def queue_video_task(
     api_prompt: str,
     reference_images: list[str],
     timeout: int | None = None,
+    on_create=None,
+    owner_id: str = "legacy-admin",
 ) -> dict[str, Any]:
     from app.muse_engine import tasks as task_store
 
-    task = task_store.create_task("video", prompt)
-    tid = task["id"]
-    task_store.update_task(tid, api_prompt=api_prompt, progress=10)
     cfg = engine_config()
     to = timeout or cfg.video_timeout
+    task = task_store.create_task(
+        "video", prompt, api_prompt=api_prompt, progress=10, on_create=on_create, owner_id=owner_id,
+    )
+    tid = task["id"]
 
     def worker() -> None:
         timing = {"t0": time.time()}
+        generated = False
         try:
             res, acc_id = run_generation(
                 api_prompt,
                 "video",
                 to,
                 reference_images=reference_images,
+                owner_id=owner_id,
                 on_progress=lambda p: task_store.update_task(tid, progress=p),
                 on_acquired=lambda: task_store.update_task(tid, status="processing"),
             )
+            generated = True
             vurl = media_url(res["filename"])
             task_store.update_task(
                 tid,
                 status="completed",
+                log_status=200,
+                log_urls=[vurl],
                 progress=100,
                 account=acc_id,
                 elapsed=round(time.time() - timing["t0"], 1),
@@ -1122,20 +1243,16 @@ def queue_video_task(
                     "path": res.get("path"),
                 },
             )
-            from app.call_log import finish_task_log
-
-            finish_task_log(tid, media_urls=[vurl], status=200)
         except Exception as exc:  # noqa: BLE001
             task_store.update_task(
                 tid,
                 status="failed",
+                usage_uncertain=generated or usage.failure_outcome(exc) == "unknown",
+                log_status=getattr(exc, "status_code", 429) if isinstance(exc, SchedulingError) else 502,
                 elapsed=round(time.time() - timing["t0"], 1),
                 error=str(exc),
                 error_code=getattr(exc, "code", "muse_engine_error"),
             )
-            from app.call_log import finish_task_log
-
-            finish_task_log(tid, status=429 if isinstance(exc, SchedulingError) else 502, error=str(exc))
 
     _submit_media_task(worker, tid, model='video')
     return {
@@ -1148,19 +1265,40 @@ def queue_video_task(
     }
 
 
-def get_image_task_view(task_id: str) -> dict[str, Any] | None:
+def _public_task(task: dict[str, Any]) -> dict[str, Any]:
+    fields = ("id", "object", "kind", "prompt", "status", "progress",
+              "created_at", "updated_at", "elapsed", "url", "size", "response_format", "error_code")
+    out = {key: task[key] for key in fields if key in task}
+    out["error"] = "任务执行失败，请联系管理员查看详细记录" if task.get("error") else None
+    result = task.get("result")
+    if isinstance(result, dict):
+        out["result"] = {key: result[key] for key in ("url", "filename", "size", "bytes", "kind") if key in result}
+    else:
+        out["result"] = None
+    return out
+
+
+def _may_read_task(task, owner_id, admin):
+    return admin or task.get("owner_id") in ("legacy-admin", owner_id)
+
+
+def get_image_task_view(task_id: str, *, owner_id=None, admin=False) -> dict[str, Any] | None:
     from app.muse_engine import tasks as task_store
 
     task = task_store.get_task(task_id)
-    if not task or task.get("kind") != "image":
+    if not task or task.get("kind") != "image" or not _may_read_task(task, owner_id, admin):
         return None
-    out = dict(task)
-    if out.get("status") == "completed" and isinstance(out.get("result"), dict):
+    out = _public_task(task)
+    if out.get("status") in ("completed", "succeeded", "success", "done") and (out.get("result") or {}).get("filename"):
+        out["status"] = "completed"
         fmt = out.get("response_format") or "url"
+        if fmt == "b64_json":
+            out.pop("url", None)
+            out["result"].pop("url", None)
         out.update(
             image_response(
                 out.get("prompt") or "",
-                out["result"],
+                task["result"],
                 size=out.get("size"),
                 response_format=fmt,
             )
@@ -1169,18 +1307,20 @@ def get_image_task_view(task_id: str) -> dict[str, Any] | None:
         if item.get("storage"):
             from app.object_storage import delivery
             stored = delivery(out["result"]["filename"])
+            if fmt == "b64_json":
+                stored = {key: value for key, value in stored.items() if key != "url"}
             out.update(stored)
-            out["result"] = {**out["result"], **stored}
+            out["result"].update(stored)
     return out
 
 
-def get_video_task_view(task_id: str) -> dict[str, Any] | None:
+def get_video_task_view(task_id: str, *, owner_id=None, admin=False) -> dict[str, Any] | None:
     from app.muse_engine import tasks as task_store
 
     t = task_store.get_task(task_id)
-    if not t:
+    if not t or t.get("kind") != "video" or not _may_read_task(t, owner_id, admin):
         return None
-    out = dict(t)
+    out = _public_task(t)
     status = out.get("status")
     if status in ("succeeded", "success", "done"):
         out["status"] = "completed"
@@ -1198,6 +1338,8 @@ def get_video_task_view(task_id: str) -> dict[str, Any] | None:
     vurl = out.get("url")
     if not vurl and isinstance(out.get("result"), dict):
         vurl = out["result"].get("url")
+    if not vurl and isinstance(t.get("video"), dict):
+        vurl = t["video"].get("url")
     if vurl:
         out["url"] = vurl
         if "video" not in out:

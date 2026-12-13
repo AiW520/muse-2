@@ -159,7 +159,7 @@ def maybe_check_model(request: Request, model: str | None) -> None:
 
 
 def reserve_generation(request: Request) -> None:
-    if getattr(request.state, "charge_key", False):
+    if request.state.charge_key and not request.state.success_accounting:
         day = api_keys.reserve_call(request.state.key_id, request.state.api_key, request.state.generation_model)
         request.state.key_reservation = (request.state.key_id, day)
 
@@ -172,8 +172,9 @@ async def _prepare_generation_key(request: Request, key: str = Depends(require_b
         default, allowed = 'muse-image', {'muse-image'}
     else:
         default, allowed = 'muse-video', {'muse-video'}
+    multipart = path.endswith('/images/edits') and 'multipart/form-data' in request.headers.get('content-type', '').lower()
     try:
-        if path.endswith('/images/edits') and 'multipart/form-data' in request.headers.get('content-type', ''):
+        if multipart:
             from app.muse_engine.engine import MAX_REFERENCE_IMAGES
             body = await request.form(max_files=MAX_REFERENCE_IMAGES, max_fields=40)
         else:
@@ -187,6 +188,15 @@ async def _prepare_generation_key(request: Request, key: str = Depends(require_b
         raise openai_http_error(400, 'Model not supported by this endpoint', code='invalid_model')
     maybe_check_model(request, model)
     request.state.generation_model = model
+    if path.endswith('/chat/completions'):
+        deferred = bool(body.get("stream"))
+    elif path.endswith('/images/tasks') or '/videos' in path:
+        deferred = True
+    elif multipart:
+        deferred = str(body.get("async") or "").lower() in ("1", "true", "yes")
+    else:
+        deferred = bool(body.get("async") or body.get("async_"))
+    request.state.deferred_generation = deferred
     from app.request_context import current, Identity, principal
     current.set(Identity(principal(request), 'chat' if model in ('muse-spark','gpt-4o-mini') else 'image' if model=='muse-image' else 'video'))
     return key
@@ -197,13 +207,18 @@ def require_generation_key(request: Request, key: str = Depends(_prepare_generat
     # row lock / SQLite writer must not stall every request on the event loop.
     # Identity stays in the async preparation dependency's request context.
     # Idempotent image tasks reserve only after the existing-task lookup.
+    from app import config
+
+    request.state.success_accounting = (
+        request.state.charge_key and request.state.deferred_generation and config._base_settings().success_accounting_enabled
+    )
     if not request.url.path.endswith('/images/tasks'):
         reserve_generation(request)
     return key
 
 
 class KeyAccountingRoute(APIRoute):
-    """Finalize admission before streaming starts; accepted streams/tasks count once."""
+    """Refund only legacy precharges. Durable reservations own their terminal transition."""
     def get_route_handler(self):
         original = super().get_route_handler()
 

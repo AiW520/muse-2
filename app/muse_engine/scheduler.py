@@ -11,7 +11,10 @@ import time
 from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from app.redis_limits import Lease
 
 
 class SchedulingError(RuntimeError):
@@ -60,7 +63,7 @@ class GenerationScheduler:
         self.coordinator = coordinator
         self._principals: dict[str, int] = {}
         self._models: dict[str, int] = {}
-        self._account_leases = {}
+        self._account_leases: dict[str, Lease] = {}
         self._lease_lost = False
 
     def configure(self, limit: int, queue_capacity: int) -> None:
@@ -183,7 +186,7 @@ class GenerationScheduler:
                     else:
                         remaining.append(job)
                 self._pending = remaining
-                pending = deque()
+                pending: deque[Job] = deque()
                 while self._pending:
                     job = self._pending.popleft()
                     if self._can_start(job): self._start(job)

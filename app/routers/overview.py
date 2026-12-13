@@ -8,7 +8,6 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Query, Request
 
-from app import api_keys
 from app.auth_admin import require_admin
 from app.config import get_settings
 from app.db import get_db
@@ -60,29 +59,46 @@ def _today_start_shanghai() -> datetime:
     return local_midnight.astimezone(timezone.utc)
 
 
-def _agg(rows: list[Any]) -> dict[str, Any]:
-    total = len(rows)
-    ok = sum(1 for r in rows if _success(r["status"]))
-    by_type: dict[str, dict[str, int]] = {}
-    for r in rows:
-        t = (r["api_type"] or r["path"] or "other")[:40]
-        slot = by_type.setdefault(t, {"total": 0, "ok": 0, "fail": 0})
-        slot["total"] += 1
-        if _success(r["status"]):
-            slot["ok"] += 1
-        else:
-            slot["fail"] += 1
-    return {
-        "total": total,
-        "ok": ok,
-        "fail": total - ok,
-        "success_rate": round(100.0 * ok / total, 2) if total else None,
-        "by_type": by_type,
-    }
+def _summaries(conn, today: datetime, since: datetime) -> list[dict[str, Any]]:
+    # Both databases write UTC timestamps with second precision. Preserve older
+    # ISO offsets by parsing just those non-canonical timestamps in Python.
+    rows = conn.execute(
+        """
+        SELECT substr(COALESCE(NULLIF(api_type,''), NULLIF(path,''), 'other'),1,40) AS kind,
+               CASE WHEN length(created_at)=19 AND created_at LIKE '____-__-__ __:__:__'
+                    THEN NULL ELSE created_at END AS legacy_time,
+               CASE WHEN created_at >= ? THEN 1 ELSE 0 END AS in_today,
+               CASE WHEN created_at >= ? THEN 1 ELSE 0 END AS in_range,
+               COUNT(*) AS total,
+               SUM(CASE WHEN status >= 200 AND status < 400 THEN 1 ELSE 0 END) AS ok
+        FROM call_logs WHERE status IS NOT NULL GROUP BY 1,2,3,4
+        """,
+        (today.strftime("%Y-%m-%d %H:%M:%S"), since.replace(tzinfo=None).isoformat(sep=" ")),
+    )
+    results: list[dict[str, Any]] = [
+        {"total": 0, "ok": 0, "fail": 0, "by_type": {}} for _ in range(3)
+    ]
+    for row in rows:
+        in_today, in_range = row["in_today"], row["in_range"]
+        if row["legacy_time"] is not None:
+            dt = _parse_created(row["legacy_time"])
+            in_today, in_range = bool(dt and dt >= today), bool(dt and dt >= since)
+        for summary, include in zip(results, (True, in_today, in_range)):
+            if not include:
+                continue
+            slot = summary["by_type"].setdefault(row["kind"], {"total": 0, "ok": 0, "fail": 0})
+            for target in (summary, slot):
+                target["total"] += row["total"]
+                target["ok"] += row["ok"]
+                target["fail"] += row["total"] - row["ok"]
+    for summary in results:
+        total = summary["total"]
+        summary["success_rate"] = round(100.0 * summary["ok"] / total, 2) if total else None
+    return results
 
 
 @router.get("/overview")
-async def overview(
+def overview(
     request: Request,
     ov_range: str = Query(default="24h", alias="range"),
 ):
@@ -94,10 +110,11 @@ async def overview(
     today_s = today.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     with get_db() as conn:
-        all_rows = conn.execute(
-            "SELECT api_type, path, status, created_at, error, model, latency_ms "
-            "FROM call_logs"
-        ).fetchall()
+        cumulative, today_agg, range_agg = _summaries(conn, today, since)
+        keys = conn.execute(
+            "SELECT COUNT(*) AS total, COUNT(CASE WHEN enabled=1 THEN 1 END) AS enabled "
+            "FROM api_keys WHERE kind='user'"
+        ).fetchone()
         events = conn.execute(
             "SELECT id, level, message, created_at FROM events "
             "WHERE level IN ('error','warn') OR message LIKE '%FAIL%' "
@@ -106,35 +123,26 @@ async def overview(
         # also recent failed call_logs as events fallback
         fail_logs = conn.execute(
             "SELECT id, status, path, api_type, error, created_at FROM call_logs "
-            "WHERE status IS NULL OR status >= 400 "
+            "WHERE status >= 400 "
             "ORDER BY id DESC LIMIT 15"
         ).fetchall()
 
-    def in_win(row: Any, start: datetime) -> bool:
-        dt = _parse_created(row["created_at"] or "")
-        return bool(dt and dt >= start)
-
-    today_rows = [r for r in all_rows if in_win(r, today)]
-    range_rows = [r for r in all_rows if in_win(r, since)]
-    cumulative = _agg(all_rows)
-    today_agg = _agg(today_rows)
-    range_agg = _agg(range_rows)
-
-    keys = api_keys.list_keys()
-    keys_enabled = sum(1 for k in keys if k.get("enabled"))
-
+    s = get_settings()
+    backend = s.effective_engine_backend
     local_stats = pool_store.stats()
     pool: dict[str, Any] = {
         "ok": True,
-        "backend": "local",
+        "backend": backend,
         "stats": local_stats,
         "account_count": local_stats.get("total") or local_stats.get("count") or 0,
         "source": "local_pool",
     }
     health: dict[str, Any] = {
-        "ok": True,
-        "backend": "local",
-        "message": "local muse_engine",
+        "ok": bool(local_stats.get("ok")),
+        "backend": backend,
+        "source": "local_pool",
+        "message": ("号池为空" if not pool["account_count"] else
+                    "有可用账号" if local_stats.get("ok") else "暂无可用账号"),
     }
 
     fail_events: list[dict[str, Any]] = []
@@ -161,7 +169,6 @@ async def overview(
     fail_events.sort(key=lambda x: x.get("created_at") or "", reverse=True)
     fail_events = fail_events[:20]
 
-    s = get_settings()
     return {
         "ok": True,
         "range": ov_range if ov_range in RANGE_HOURS else "24h",
@@ -172,8 +179,8 @@ async def overview(
         "range_stats": range_agg,
         "upstream": {"health": health, "pool": pool},
         "keys": {
-            "db_total": len(keys),
-            "db_enabled": keys_enabled,
+            "db_total": keys["total"],
+            "db_enabled": keys["enabled"],
             "env_count": len(s.outbound_keys()),
         },
         "recent_failures": fail_events,
@@ -183,10 +190,10 @@ async def overview(
 
 
 @router.get("/metrics")
-async def metrics(request: Request):
+def metrics(request: Request):
     """Compact metrics alias for overview cards."""
     require_admin(request)
-    data = await overview(request, ov_range="24h")
+    data = overview(request, ov_range="24h")
     return {
         "ok": True,
         "today_success_rate": data["today"]["success_rate"],
@@ -200,7 +207,7 @@ async def metrics(request: Request):
 
 
 @router.get("/stats/series")
-async def stats_series(
+def stats_series(
     request: Request,
     ov_range: str = Query(default="24h", alias="range"),
 ):
@@ -217,7 +224,9 @@ async def stats_series(
 
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT status, created_at, api_type FROM call_logs"
+            # Include the preceding UTC day for historical timestamps with offsets.
+            "SELECT status, created_at FROM call_logs WHERE created_at >= ? AND status IS NOT NULL",
+            ((since - timedelta(days=1)).strftime("%Y-%m-%d"),),
         ).fetchall()
 
     buckets: dict[str, dict[str, int]] = {}
@@ -227,8 +236,8 @@ async def stats_series(
             continue
         local = dt.astimezone(TZ)
         # floor to bucket
-        minute = (local.minute // bucket_min) * bucket_min
-        key_dt = local.replace(minute=minute, second=0, microsecond=0)
+        minutes = ((local.hour * 60 + local.minute) // bucket_min) * bucket_min
+        key_dt = local.replace(hour=minutes // 60, minute=minutes % 60, second=0, microsecond=0)
         key = key_dt.isoformat()
         slot = buckets.setdefault(key, {"total": 0, "ok": 0, "fail": 0})
         slot["total"] += 1

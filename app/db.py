@@ -417,16 +417,18 @@ def _migrate_signup_items(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE signup_items ADD COLUMN card_id TEXT")
 
 
-def init_db() -> Path:
+def init_db() -> Path | None:
     if is_postgres():
         from app.database_migration import upgrade_postgres
         upgrade_postgres(_settings_for_path().database_url)
         return None
+    from app.schema_version import CURRENT, migrate_media_owners, migrate_usage
+
     path = db_path()
     with get_db() as conn:
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone():
             version = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-            if version and int(version[0]) > 14:
+            if version and int(version[0]) > CURRENT:
                 raise RuntimeError('数据库版本高于当前程序，禁止降级启动；请使用匹配版本或整体恢复备份')
         conn.executescript(SCHEMA_SQL)
         _migrate_call_logs(conn)
@@ -451,4 +453,6 @@ def init_db() -> Path:
         migrate_tasks(conn)
         from app.storage_schema import migrate as migrate_storage
         migrate_storage(conn)
+        migrate_media_owners(conn)
+        migrate_usage(conn)
     return path

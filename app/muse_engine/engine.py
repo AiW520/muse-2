@@ -218,6 +218,10 @@ class MuseGenerationError(RuntimeError):
     pass
 
 
+class GenerationOutcomeUnknown(MuseGenerationError):
+    """Upstream work was dispatched but no definitive response arrived."""
+
+
 class MuseProxyError(MuseGenerationError):
     """The account's configured proxy failed; this is not Cookie invalidation."""
 
@@ -1526,7 +1530,7 @@ class MuseEngine:
                     except Exception:
                         tail = ""
                     if "Still sending" in tail or "Connecting..." in tail:
-                        raise MuseGenerationError("云端 VM 连接超时 (Still sending)")
+                        raise GenerationOutcomeUnknown("云端 VM 连接超时 (Still sending)")
                 continue
 
             delta = cur[len(sent):] if cur.startswith(sent) else cur
@@ -1538,7 +1542,7 @@ class MuseEngine:
                 break
 
         if not got_first:
-            raise MuseGenerationError("等待助手首字响应超时")
+            raise GenerationOutcomeUnknown("等待助手首字响应超时")
 
         # 2. 持续捕获增量文本
         while time.time() < deadline:
@@ -1564,7 +1568,7 @@ class MuseEngine:
                 if has_stop and stable >= 80:
                     return
 
-        raise MuseGenerationError("等待助手回复超时")
+        raise GenerationOutcomeUnknown("等待助手回复超时")
 
     def chat(self, cookies: dict, prompt: str, expires: dict | None = None,
              timeout: int | None = None, account_id: str | None = None) -> str:
@@ -1684,22 +1688,21 @@ class MuseEngine:
 
         if img.startswith(("http://", "https://")):
             # 本站 /v1/media/xxx 直接读本地文件，避免“公网地址”校验误伤
-            try:
-                from app.media_rewrite import is_safe_media_name
+            from app.media_access import authorize_reference
+            from app.media_rewrite import is_safe_media_name
 
-                path = urllib.parse.urlsplit(img).path
-                if "/v1/media/" in path:
-                    name = path.rsplit("/v1/media/", 1)[-1].strip("/")
-                    if name and is_safe_media_name(name):
-                        local = os.path.join(self.cfg.media_dir, name)
-                        if os.path.isfile(local):
-                            with open(local, "rb") as fh:
-                                data = fh.read(MAX_REFERENCE_IMAGE_BYTES + 1)
-                            return checked(data, "", name=name)
-            except RefImageSafetyError:
-                raise
-            except Exception:
-                pass
+            path = urllib.parse.urlsplit(img).path
+            if "/v1/media/" in path:
+                name = path.rsplit("/v1/media/", 1)[-1].strip("/")
+                if name and is_safe_media_name(name):
+                    local = os.path.join(self.cfg.media_dir, name)
+                    if os.path.isfile(local):
+                        authorize_reference(name)
+                        from app.object_storage import delivery
+                        delivery(name)
+                        with open(local, "rb") as fh:
+                            data = fh.read(MAX_REFERENCE_IMAGE_BYTES + 1)
+                        return checked(data, "", name=name)
             try:
                 req = urllib.request.Request(img, headers={"User-Agent": "Mozilla/5.0"})
                 response = (urllib.request.urlopen(req, timeout=20)
@@ -1727,6 +1730,11 @@ class MuseEngine:
                 "参考图本地路径被拒绝；如确需读取服务器文件，请显式设置 "
                 "MUSE2API_REF_IMAGE_LOCAL_FILES=1")
         if os.path.isfile(img):
+            from app.media_access import authorize_reference
+
+            real = os.path.realpath(img)
+            if os.path.dirname(real) == os.path.realpath(self.cfg.media_dir):
+                authorize_reference(os.path.basename(real))
             try:
                 if os.path.getsize(img) > MAX_REFERENCE_IMAGE_BYTES:
                     raise MuseGenerationError(
@@ -1917,6 +1925,8 @@ class MuseEngine:
 
     def _generate_attached(self, prompt: str, expect: str, deadline: float,
                            on_progress, stop_event, upload_hashes: set, on_log=None) -> dict:
+        from app.media_access import MANAGED_PREFIX
+
         def _log(msg: str) -> None:
             if on_log:
                 try:
@@ -1947,7 +1957,7 @@ class MuseEngine:
             )
             if not att:
                 self._debug_dump("no-attachment")
-                raise MuseGenerationError("等待生成超时，未出现新的生成结果")
+                raise GenerationOutcomeUnknown("等待生成超时，未出现新的生成结果")
 
             data = mime = url = None
             selected_src = (att.get("vSrc") if expect == "video" else None) or att.get("src") or ""
@@ -1969,7 +1979,7 @@ class MuseEngine:
                     png = self._png_bytes(data)
                     if png:
                         data, ext, mime = png, ".png", "image/png"
-                name = f"{uuid.uuid4().hex}{ext}"
+                name = f"{MANAGED_PREFIX}{uuid.uuid4().hex}{ext}"
                 dst = os.path.join(self.cfg.media_dir, name)
                 with open(dst, "wb") as f:
                     f.write(data)
@@ -2005,7 +2015,7 @@ class MuseEngine:
                         path, ext = newp, ".png"
                 except Exception:
                     pass
-            name = f"{uuid.uuid4().hex}{ext}"
+            name = f"{MANAGED_PREFIX}{uuid.uuid4().hex}{ext}"
             dst = os.path.join(self.cfg.media_dir, name)
             shutil.move(path, dst)
             kind = "video" if ext in (".mp4", ".webm", ".mov") else "image"

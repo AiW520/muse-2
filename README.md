@@ -7,7 +7,7 @@ Muse 协议网关：已有授权账号管理、OpenAI 兼容 API 与多账号串
 
 数据库、Redis、容器部署和验收边界见 [部署文档](docs/enterprise/deployment.md) 与 [实现状态](docs/enterprise/implementation-status.md)。当前仍未完成多租户、Vue 后台和可恢复多 Worker 队列。
 
-一句话交给它，它还你一段对话、一张画面，或一条能打开的片子。
+当前版本升级至 Schema 16。新异步任务按调用 Key 隔离，历史任务继续兼容读取。成功计次默认关闭。升级前先排空请求并备份数据库、配置和媒体，详见[隔离验收与切流步骤](docs/enterprise/deployment.md#发布候选的隔离验收)、[计次说明](docs/enterprise/USAGE_ACCOUNTING.md)和[交付报告](docs/enterprise/DELIVERY_REPORT.md)。
 
 核心网关使用已有合法授权账号。导入后验证 HTTP 会话、工作区和 Noise 授权，再通过 OpenAI 兼容接口对话、生图、生视频。注册、卡池和自动补号模块默认禁用。
 

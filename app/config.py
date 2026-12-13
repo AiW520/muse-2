@@ -92,6 +92,7 @@ class Settings(BaseSettings):
     )
     record_keep_days: int = 30
     charge_on_upstream_error: bool = False
+    success_accounting_enabled: bool = False
 
     # Generation backend: protocol (Noise) default; cdp/local keep Chromium
     engine_backend: str = Field(
@@ -231,6 +232,11 @@ class Settings(BaseSettings):
     @classmethod
     def _strip_slash(cls, v: str) -> str:
         return (v or "").rstrip("/")
+
+    @property
+    def effective_engine_backend(self) -> str:
+        value = str(self.engine_backend or "local").strip().lower()
+        return "cdp" if value == "local" else value
 
     def outbound_keys(self) -> set[str]:
         keys: set[str] = set()

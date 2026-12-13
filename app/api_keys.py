@@ -9,8 +9,9 @@ from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app import usage
 from app.config import get_settings
-from app.db import get_db, begin_write, lock_row_sql
+from app.db import begin_write, get_db, lock_row_sql
 
 TZ = ZoneInfo("Asia/Shanghai")
 
@@ -90,12 +91,25 @@ def list_keys() -> list[dict[str, Any]]:
         today = _today()
         conn.execute(
             "UPDATE api_keys SET daily_used=0, daily_reset_on=? "
-            "WHERE COALESCE(daily_reset_on, '') != ?", (today, today),
+            "WHERE COALESCE(daily_reset_on, '') < ?", (today, today),
         )
         rows = conn.execute(
             "SELECT * FROM api_keys WHERE kind='user' ORDER BY id DESC"
         ).fetchall()
-    return [row_to_public(r) for r in rows]
+        counts = conn.execute(
+            "SELECT key_id,COUNT(*) AS held,COUNT(CASE WHEN accounting_day=? THEN 1 END) AS today,"
+            "COUNT(CASE WHEN state='unknown' THEN 1 END) AS unresolved "
+            f"FROM usage_reservations WHERE {usage.OPEN} GROUP BY key_id", (today,),
+        ).fetchall()
+    by_key = {item["key_id"]: item for item in counts}
+    items = []
+    for row in rows:
+        item = row_to_public(row)
+        count = by_key.get(item["id"])
+        item.update(reserved=count["held"] if count else 0, daily_reserved=count["today"] if count else 0,
+                    unresolved=count["unresolved"] if count else 0)
+        items.append(item)
+    return items
 
 
 def get_key(key_id: int) -> dict[str, Any] | None:
@@ -141,6 +155,8 @@ def create_key(
             ),
         )
         kid = int(cur.fetchone()[0])
+        conn.execute("INSERT INTO usage_baselines(key_id,quota_used,daily_used,daily_reset_on) VALUES(?,0,0,?)",
+                     (kid, _today()))
         row = conn.execute("SELECT * FROM api_keys WHERE id=?", (kid,)).fetchone()
     return row_to_public(row, include_secret=token)
 
@@ -174,6 +190,9 @@ def update_key(key_id: int, **fields: Any) -> dict[str, Any] | None:
     sets.append("updated_at=CURRENT_TIMESTAMP")
     vals.append(key_id)
     with get_db() as conn:
+        reset = sorted(set(fields) & {"quota_used", "daily_used"})
+        if reset:
+            usage.guard_adjustment(conn, key_id, "reset." + ".".join(reset))
         cur = conn.execute(
             f"UPDATE api_keys SET {', '.join(sets)} WHERE id=? AND kind='user'",
             vals,
@@ -204,6 +223,7 @@ def rotate_key(key_id: int) -> dict[str, Any] | None:
 
 def delete_key(key_id: int) -> bool:
     with get_db() as conn:
+        usage.guard_adjustment(conn, key_id, "delete_key")
         cur = conn.execute(
             "DELETE FROM api_keys WHERE id=? AND kind='user'", (key_id,)
         )
@@ -212,12 +232,12 @@ def delete_key(key_id: int) -> bool:
 
 def _ensure_daily(row: dict[str, Any]) -> dict[str, Any]:
     today = _today()
-    if (row.get("daily_reset_on") or "") != today:
+    if (row.get("daily_reset_on") or "") < today:
         with get_db() as conn:
             conn.execute(
                 """
                 UPDATE api_keys SET daily_used=0, daily_reset_on=?, updated_at=CURRENT_TIMESTAMP
-                WHERE id=? AND COALESCE(daily_reset_on, '') != ?
+                WHERE id=? AND COALESCE(daily_reset_on, '') < ?
                 """,
                 (today, row["id"], today),
             )
@@ -341,29 +361,35 @@ def touch_last_used(key_id: int) -> None:
         )
 
 
-def reserve_call(key_id: int, token: str, model: str) -> str:
-    """Atomically validate and reserve one call; return its Shanghai accounting date."""
+def lock_for_admission(conn, key_id: int, token_hash: str, model: str) -> str:
+    """All admission policies share a key lock and account for outstanding holds."""
     from app.auth_api import openai_http_error
 
-    today = _today()
-    # get_settings() may borrow a DB connection. Resolve the pepper before
-    # holding a transaction/row lock, otherwise concurrent reservations can
-    # occupy every pool slot and deadlock waiting for a second connection.
+    row = conn.execute(
+        lock_row_sql("SELECT * FROM api_keys WHERE id=? AND token_hash=? AND kind='user'"),
+        (key_id, token_hash),
+    ).fetchone()
+    if row is None:
+        raise openai_http_error(401, "Invalid API key", code="invalid_api_key")
+    today = max(_today(), row["daily_reset_on"] or "")
+    effective = dict(row)
+    if effective["daily_reset_on"] != today:
+        conn.execute("UPDATE api_keys SET daily_used=0,daily_reset_on=? WHERE id=?", (today, key_id))
+        effective["daily_used"] = 0
+    if effective["quota_total"] is not None or effective["daily_limit"] is not None:
+        held = usage.pending(conn, key_id, today)
+        effective["quota_used"] += held["held"]
+        effective["daily_used"] += held["today"]
+    assert_key_usable(effective, model=model)
+    return today
+
+
+def reserve_call(key_id: int, token: str, model: str) -> str:
+    # Resolve configuration before taking a connection from the limited pool.
     token_hash = hash_token(token)
     with get_db() as conn:
         begin_write(conn)
-        conn.execute(
-            "UPDATE api_keys SET daily_used=0, daily_reset_on=? "
-            "WHERE id=? AND COALESCE(daily_reset_on, '') != ?",
-            (today, key_id, today),
-        )
-        row = conn.execute(
-            lock_row_sql("SELECT * FROM api_keys WHERE id=? AND token_hash=? AND kind='user'"),
-            (key_id, token_hash),
-        ).fetchone()
-        if row is None:
-            raise openai_http_error(401, "Invalid API key", code="invalid_api_key")
-        assert_key_usable(dict(row), model=model)
+        today = lock_for_admission(conn, key_id, token_hash, model)
         conn.execute(
             "UPDATE api_keys SET quota_used=quota_used+1, daily_used=daily_used+1, "
             "last_used_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=?",

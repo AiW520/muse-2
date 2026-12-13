@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from app import __version__
 from app.config import _base_settings
 from app.db import get_db, is_postgres
+from app.schema_version import CURRENT
 
 router = APIRouter(tags=['health'])
 
@@ -14,7 +15,7 @@ def healthz():
     settings = _base_settings()
     return {'ok': True, 'service': 'muse-proxy', 'version': __version__,
             'database_backend': 'postgresql' if is_postgres() else 'sqlite',
-            'engine_backend': settings.engine_backend}
+            'engine_backend': settings.effective_engine_backend, 'engine_source': 'environment'}
 
 
 @router.get('/readyz')
@@ -23,7 +24,7 @@ def readyz():
     database_ok, redis_ok = False, True
     try:
         with get_db() as conn:
-            database_ok = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '14'
+            database_ok = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(CURRENT)
     except Exception:
         pass  # Public endpoint never exposes connection URLs, credentials or SQL.
     if _base_settings().redis_url:

@@ -10,7 +10,7 @@ class Identity:
     model: str
 
 
-current = ContextVar('generation_identity', default=None)
+current: ContextVar[Identity | None] = ContextVar('generation_identity', default=None)
 
 
 def principal(request):

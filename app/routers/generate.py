@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Request
 
-from app import console_tokens
+from app import console_tokens, task_repository
 from app.auth_admin import require_admin
 from app.config import get_settings
 from app.db import get_db
@@ -88,15 +88,7 @@ def _stored_media(raw: Any) -> list[str]:
     return [u.strip() for u in parsed if isinstance(u, str) and u.strip()]
 
 
-def _task_media(task_id: str) -> tuple[list[str], str, str]:
-    if not task_id:
-        return [], "", ""
-    try:
-        from app.muse_engine import tasks as task_store
-
-        task = task_store.get_task(task_id) or {}
-    except Exception:
-        return [], "", ""
+def _task_media(task: dict[str, Any]) -> tuple[list[str], str, str]:
     url = task.get("url")
     if not url and isinstance(task.get("result"), dict):
         url = task["result"].get("url")
@@ -122,7 +114,7 @@ def _media_name_from_url(url: str) -> str | None:
 
 
 @router.get("/gallery")
-async def generate_gallery(request: Request, limit: int = 18):
+def generate_gallery(request: Request, limit: int = 18):
     require_admin(request)
     settings = get_settings()
     if not _playground_on(settings):
@@ -145,21 +137,16 @@ async def generate_gallery(request: Request, limit: int = 18):
             """,
             (lim * 4,),
         ).fetchall()
+        tasks = task_repository.for_logs(conn, rows)
     grouped: dict[str, dict[str, Any]] = {}
     order: list[str] = []
     for row in rows:
         tid = (row["upstream_task_id"] or "").strip()
         key = "task:" + tid if tid else "log:" + str(row["id"])
         urls = _stored_media(row["media_urls"])
-        task_urls, task_status, task_error = _task_media(tid)
+        task_urls, task_status, task_error = _task_media(tasks.get(tid, {}))
         if task_urls and not urls:
             urls = task_urls
-            try:
-                from app.call_log import finish_task_log
-
-                finish_task_log(tid, media_urls=urls, status=200)
-            except Exception:
-                pass
         status = row["status"]
         error = (row["error"] or task_error or "")[:400]
         failed = task_status == "failed" or (status is not None and int(status) >= 400)

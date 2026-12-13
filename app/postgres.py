@@ -55,7 +55,7 @@ class Connection:
 
 
 _guard = threading.Lock()
-_pools = {}
+_pools: dict[str, ConnectionPool] = {}
 
 
 def pool(url):

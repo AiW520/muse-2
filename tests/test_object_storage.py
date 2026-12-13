@@ -276,12 +276,13 @@ def test_sqlite_v13_additive_migration(tmp_path, monkeypatch):
     with get_db() as conn:
         conn.execute('DROP TABLE media_objects')
         conn.execute('DROP TABLE object_storage_configs')
-        conn.execute('DELETE FROM schema_migrations WHERE version=14')
+        conn.execute('DROP TABLE media_owners')
+        conn.execute('DELETE FROM schema_migrations WHERE version>=14')
         conn.execute("UPDATE meta SET value='13' WHERE key='schema_version'")
         conn.execute("INSERT INTO r2_accounts(id,name,bucket,created_at,updated_at) VALUES('old','preserved','old-bucket','2026-12-09','2026-12-09')")
     init_db()
     with get_db() as conn:
-        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '14'
+        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == '16'
         assert conn.execute("SELECT name FROM r2_accounts WHERE id='old'").fetchone()[0] == 'preserved'
     assert not storage.status()['enabled']
 

@@ -41,6 +41,7 @@ def _public_config() -> dict[str, Any]:
         "console_generate_enabled": s.console_generate_enabled,
         "record_keep_days": s.record_keep_days,
         "charge_on_upstream_error": s.charge_on_upstream_error,
+        "success_accounting_enabled": s.success_accounting_enabled,
         "proxy_scheduled_keepalive": s.proxy_scheduled_keepalive,
         "signup_client": s.signup_client,
         "signup_muse_base": s.signup_muse_base,
@@ -417,3 +418,31 @@ async def delete_key(key_id: int, request: Request):
     if not ok:
         raise HTTPException(status_code=404, detail={"error": "not_found"})
     return {"ok": True, "deleted": key_id}
+
+
+class UsageResolution(BaseModel):
+    outcome: str = Field(pattern="^(settled|released)$")
+    note: str = Field(min_length=1, max_length=300)
+
+
+@router.get("/usage/unresolved")
+def unresolved_usage(request: Request, key_id: int):
+    from app.db import get_db
+
+    require_admin(request)
+    with get_db() as conn:
+        rows = conn.execute(
+            """SELECT operation_id,kind,accounting_day,reason,created_at
+               FROM usage_reservations WHERE key_id=? AND state='unknown'
+               ORDER BY created_at,operation_id LIMIT 100""", (key_id,),
+        ).fetchall()
+    return {"ok": True, "items": [dict(row) for row in rows]}
+
+
+@router.post("/usage/{operation_id}/resolve")
+def resolve_usage(operation_id: str, body: UsageResolution, request: Request):
+    from app import usage
+
+    actor = require_admin(request)
+    usage.resolve(operation_id, body.outcome, actor, body.note)
+    return {"ok": True, "outcome": body.outcome}

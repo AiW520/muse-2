@@ -349,13 +349,35 @@ const fmtClock = (ms) => { const d = new Date(ms), p = (n) => String(n).padStart
 const left = (ms) => { const s = Math.max(0, Math.round((ms - Date.now()) / 1000)); return s >= 3600 ? Math.round(s / 3600) + 'h' : s >= 60 ? Math.round(s / 60) + 'm' : s + 's'; };
 
 /* ---------- router ---------- */
-function go(page) { location.hash = '#' + page; }
+const moreNav = $('#more-nav');
+function closeNavigation() {
+  if (moreNav.getAttribute('aria-expanded') !== 'true') return;
+  if ($('#more-pages').contains(document.activeElement)) moreNav.focus();
+  moreNav.setAttribute('aria-expanded', 'false');
+}
+moreNav.addEventListener('click', () => {
+  if (moreNav.getAttribute('aria-expanded') === 'true') closeNavigation();
+  else moreNav.setAttribute('aria-expanded', 'true');
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeNavigation(); });
+for (const event of ['click', 'focusin']) {
+  document.addEventListener(event, e => { if (!$('#side').contains(e.target)) closeNavigation(); });
+}
+window.matchMedia('(max-width:760px)').addEventListener('change', closeNavigation);
+function go(page) { closeNavigation(); location.hash = '#' + page; }
 function route() {
   let page = (location.hash || '#overview').slice(1);
   if (!legacyModulesEnabled && ['cards', 'refills', 'subs'].includes(page)) page = 'accounts';
   if (page === 'subs') { location.hash = '#refills'; return; }
   const p = TITLE[page] ? page : 'overview';
-  document.querySelectorAll('.nav[data-page]').forEach(b => b.classList.toggle('active', b.dataset.page === p));
+  closeNavigation();
+  document.querySelectorAll('.nav[data-page]').forEach(b => {
+    const selected = b.dataset.page === p;
+    b.classList.toggle('active', selected);
+    if (selected) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  moreNav.classList.toggle('active', !!$('#more-pages .active'));
   clearInterval(timer); timer = null;
   $('#main').classList.toggle('gen-fill', p === 'generate');
   PAGES[p]();
@@ -456,7 +478,7 @@ async function pageOverview() {
       <div class="card" id="acc"></div>
     </div>
     <div class="grid g2">
-      <div class="card"><h2><span>上游 / 反代</span><small id="up-h"></small></h2><div id="up-box" class="hint">加载中…</div></div>
+      <div class="card"><h2><span>生成引擎</span><small id="up-h"></small></h2><div id="up-box" class="hint">加载中…</div></div>
       <div class="card"><h2><span>Key 概况</span></h2><div id="key-box" class="hint">加载中…</div></div>
     </div>
     <div class="card"><h2>实时事件</h2><div class="events" id="evs"></div></div>`;
@@ -477,41 +499,31 @@ async function pageOverview() {
   async function loadMain() {
     let d; try { d = await api('/api/overview?range=' + range); } catch (_) { return; }
     const today = d.today || {}, all = d.cumulative || {}, byT = today.by_type || {}, byA = all.by_type || {};
-    const imgT = pickType(byT, ['image', 'images']); const imgA = pickType(byA, ['image', 'images']);
-    const vidT = pickType(byT, ['video', 'videos']); const vidA = pickType(byA, ['video', 'videos']);
-    // fallback: if typed empty, put all into image card
-    const imgToday = imgT.total ? imgT : { total: today.total || 0, ok: today.ok || 0, fail: today.fail || 0 };
-    const imgAll = imgA.total ? imgA : { total: all.total || 0, ok: all.ok || 0, fail: all.fail || 0 };
-    $('#g-img').innerHTML = genCard('图片 / 对话调用', '#2563eb', { today: imgToday, all: imgAll });
-    $('#g-vid').innerHTML = genCard('视频调用', '#8b5cf6', { today: vidT.total ? vidT : { total: 0, ok: 0, fail: 0 }, all: vidA.total ? vidA : { total: 0, ok: 0, fail: 0 } });
-    let pool = {}, stats = {};
-    try {
-      const acc = await api('/api/accounts?page=1&page_size=1');
-      stats = acc.stats || {};
-      pool = { total: acc.total || 0, ok: stats.ok || stats.active || 0, cooling: stats.cooling || 0, invalid: stats.invalid || 0, disabled: stats.disabled || 0, no_quota: stats.no_quota || 0, busy: stats.busy || 0 };
-    } catch (_) { pool = { total: 0, ok: 0, cooling: 0, invalid: 0, disabled: 0, no_quota: 0, busy: 0 }; }
-    if (!pool.total && d.upstream && d.upstream.pool) {
-      const ps = d.upstream.pool.stats || {};
-      pool.total = d.upstream.pool.account_count || ps.total || 0;
-      pool.ok = ps.ok || ps.active || 0; pool.cooling = ps.cooling || 0; pool.invalid = ps.invalid || 0; pool.disabled = ps.disabled || 0;
-    }
+    if (!$('#g-img')) return;
+    const imageTypes = ['image', 'chat'];
+    $('#g-img').innerHTML = genCard('图片 / 对话调用', '#2563eb', { today: pickType(byT, imageTypes), all: pickType(byA, imageTypes) });
+    $('#g-vid').innerHTML = genCard('视频调用', '#8b5cf6', { today: pickType(byT, ['video']), all: pickType(byA, ['video']) });
+    const up = d.upstream || {};
+    const pool = up.pool?.stats || {};
+    const poolState = up.health?.message || '状态未知';
     const tot = Math.max(1, pool.total || 1);
     const seg = (n, c) => `<i style="width:${(n / tot * 100).toFixed(2)}%;background:${c}"></i>`;
     $('#acc').innerHTML = `<h2><span>账号概况</span><small>共 ${pool.total || 0} 个（上游号池）</small></h2>
       <div class="bar">${seg(pool.ok||0,'#10b981')}${seg(pool.cooling||0,'#f59e0b')}${seg(pool.no_quota||0,'#8b5cf6')}${seg(pool.invalid||0,'#ef4444')}${seg(pool.disabled||0,'#9ca3af')}</div>
       <div class="legend">
-        <span><i class="dot" style="background:#10b981"></i>启用 <b>${pool.ok||0}</b></span>
+        <span><i class="dot" style="background:#10b981"></i>可用 <b>${pool.ok||0}</b></span>
         <span><i class="dot" style="background:#f59e0b"></i>冷却 <b>${pool.cooling||0}</b></span>
         <span><i class="dot" style="background:#ef4444"></i>失效 <b>${pool.invalid||0}</b></span>
         <span><i class="dot" style="background:#9ca3af"></i>停用 <b>${pool.disabled||0}</b></span>
       </div>
       <div class="kv-row"><div><span>今日调用</span><b>${today.total||0}</b></div><div><span>今日成功率</span><b>${today.success_rate != null ? today.success_rate + '%' : '—'}</b></div>
-        <div><span>累计</span><b>${all.total||0}</b></div><div><span>上游</span><b>${(d.upstream && d.upstream.health && d.upstream.health.ok) ? '健康' : '异常'}</b></div></div>`;
+        <div><span>累计</span><b>${all.total||0}</b></div><div><span>号池状态</span><b>${esc(poolState)}</b></div></div>`;
     const evs = d.recent_failures || [];
     $('#evs').innerHTML = evs.map(e => `<div class="ev ${esc(e.level||'error')}"><time>${esc(fmtClock(e.created_at ? Date.parse(e.created_at) : Date.now()))}</time><span class="m">${esc(e.message||'')}</span></div>`).join('') || '<div class="hint">暂无事件</div>';
-    const up = d.upstream || {};
-    $('#up-h').textContent = up.health && up.health.ok ? '健康' : '需检查';
-    $('#up-box').innerHTML = `<div class="kv-row"><div><span>Health</span><b>${up.health && up.health.ok ? 'ok' : 'fail'}</b></div><div><span>Browser</span><b>${(up.pool && up.pool.browser_running) ? '运行中' : '-'}</b></div><div><span>媒体</span><b>${(up.pool && up.pool.media_count) != null ? up.pool.media_count : '-'}</b></div><div><span>号池</span><b>${(up.pool && up.pool.account_count) != null ? up.pool.account_count : (pool.total||0)}</b></div></div>` + (up.pool && up.pool.error ? `<div class="hint" style="color:var(--err)">${esc(up.pool.error)}</div>` : '');
+    $('#up-h').textContent = poolState;
+    $('#up-box').innerHTML = `<div class="kv-row"><div><span>引擎</span><b>${esc(up.health?.backend || '—')}</b></div>
+      <div><span>可用账号</span><b>${pool.ok || 0}</b></div><div><span>代理异常</span><b>${pool.proxy_error || 0}</b></div>
+      <div><span>账号总数</span><b>${pool.total || 0}</b></div></div><p class="hint">依据本地号池记录，未实时探测上游。</p>`;
     const k = d.keys || {};
     $('#key-box').innerHTML = `<div class="kv-row"><div><span>库内 Key</span><b>${k.db_total||0}</b></div><div><span>已启用</span><b>${k.db_enabled||0}</b></div><div><span>环境 Key</span><b>${k.env_count||0}</b></div><div><span>时区</span><b>${esc(d.tz||'Asia/Shanghai')}</b></div></div>`;
   }
@@ -1192,8 +1204,9 @@ async function pageAccounts() {
         <button class="btn danger" data-b="delete">删除</button>
       </div>
     </div>
-    <div class="tablewrap"><table class="acc-table">
-      <thead><tr><th style="width:36px"><input type="checkbox" id="all" /></th><th>名称 / 标签</th><th>账号</th><th>代理 / 分组</th><th>授权状态</th><th>有效期</th><th>额度</th><th>启用</th><th>当前任务 / 并发</th><th class="hide-m">最后使用</th><th style="min-width:220px">操作</th></tr></thead>
+    <div class="table-state" id="account-state" role="status">正在加载账号…</div>
+    <div class="tablewrap" id="account-list" hidden tabindex="0" role="region" aria-label="账号列表，可横向滚动"><table class="acc-table">
+      <thead><tr><th style="width:36px"><input type="checkbox" id="all" aria-label="全选当前页账号" /></th><th>名称 / 标签</th><th>账号</th><th>代理 / 分组</th><th>授权状态</th><th>有效期</th><th>额度</th><th>启用</th><th>当前任务 / 并发</th><th class="hide-m">最后使用</th><th style="min-width:220px">操作</th></tr></thead>
       <tbody id="tb"></tbody></table></div>
     <div class="pager">
       <span id="info"></span>
@@ -1237,12 +1250,24 @@ async function pageAccounts() {
   }
   async function load() {
     const qs = new URLSearchParams({ status: AS.status, q: AS.q, page: AS.page, size: AS.size, page_size: AS.size });
-    let d; try { d = await api('/api/accounts?' + qs); } catch (_) { return; }
+    let d;
+    try { d = await api('/api/accounts?' + qs); }
+    catch (e) {
+      if ($('#account-state')) {
+        $('#account-state').hidden = false;
+        $('#account-state').textContent = '账号加载失败，请刷新重试。' + e.message;
+      }
+      return;
+    }
+    if (!$('#account-list')) return;
     AS.items = (d.items || []).map(normAccount); AS.total = d.total; AS.pages = d.pages; AS.page = d.page;
     draw();
     loadSum(d.stats || {}, d.total);
   }
   function draw() {
+    $('#account-list').hidden = !AS.items.length;
+    $('#account-state').hidden = !!AS.items.length;
+    $('#account-state').textContent = AS.q || AS.status !== 'all' ? '没有符合筛选条件的账号' : '暂无账号，可通过「导入账号」添加';
     $('#tb').innerHTML = AS.items.map(a => {
       const st = a.busy
         ? '<span class="chip c-busy">使用中</span>'
@@ -1275,7 +1300,7 @@ async function pageAccounts() {
           <button class="ab" data-a="network" data-id="${a.id}">网络</button>
           <button class="ab danger" data-a="del" data-id="${a.id}">删除</button>
         </div></td></tr>`;
-    }).join('') || '<tr><td colspan="11" style="padding:40px;color:var(--muted)">暂无账号，点击右上角「导入账号」</td></tr>';
+    }).join('');
     $('#info').textContent = `第 ${AS.page} / ${AS.pages} 页，共 ${AS.total} 条` + (AS.sel.size ? ` · 已选 ${AS.sel.size}` : '');
     $('#all').checked = AS.items.length > 0 && AS.items.every(a => AS.sel.has(a.id));
     document.querySelectorAll('#tb input[type=checkbox][data-id]').forEach(c => c.onchange = () => { c.checked ? AS.sel.add(c.dataset.id) : AS.sel.delete(c.dataset.id); draw(); });
@@ -1491,8 +1516,8 @@ async function pageSettings() {
   tab('keys', 'API Key', '创建密钥，供中转站接入', IC.sec, [
     card('对外 API Key', '每个中转站使用独立 Key，共享账号池；创建与修改即时生效', `
       <div class="toolbar"><button class="btn primary" id="kadd">新建 Key</button><button class="btn" id="krefresh">刷新</button><span id="ksum"></span></div>
-      <p class="hint">额度按受理的生成请求次数计数，空白为不限，0 为禁止生成；每日额度按北京时间重置。查询不扣额度。异步任务、流式请求受理后即计一次。</p>
-      <div class="tablewrap"><table><thead><tr><th>名称 / 前缀</th><th>累计调用</th><th>今日调用</th><th>模型 / 到期</th><th>状态</th><th>操作</th></tr></thead><tbody id="ktb"></tbody></table></div>`, true),
+      <p class="hint">${s.success_accounting_enabled ? '异步和流式请求先预占，成功后计入受理日。预占包含待核实次数。' : '异步和流式请求按受理计次。'}同步请求按原规则计次。日限按北京时间重置。空白不限，0 禁止生成，查询免费。</p>
+      <div class="tablewrap" role="region" tabindex="0" aria-label="API Key 列表，可横向滚动"><table class="acc-table key-table"><thead><tr><th>名称 / 前缀</th><th>累计调用</th><th>今日调用</th><th>模型 / 到期</th><th>状态</th><th>操作</th></tr></thead><tbody id="ktb"></tbody></table></div>`, true),
     card('中转站接入信息', '渠道类型选择 OpenAI 兼容；按中转站字段要求填写地址', `
       <label class="f">服务地址（中转站通常填此项，由中转站追加 /v1）</label><input type="text" readonly value="${esc(apiRoot)}" />
       <label class="f">OpenAI SDK Base URL（包含 /v1）</label><input type="text" readonly value="${esc(sdkBase)}" />
@@ -1562,19 +1587,44 @@ async function pageSettings() {
     $('#ksum').textContent = `共 ${keyItems.length} 把 · 启用 ${keyItems.filter(x => x.enabled).length} · 环境 Key ${s.env_outbound_keys || 0}`;
     $('#ktb').innerHTML = keyItems.map(k => {
       const expired = k.expires_at && new Date(k.expires_at).getTime() <= Date.now();
-      const exhausted = (k.quota_total != null && k.quota_total >= 0 && k.quota_used >= k.quota_total) || (k.daily_limit != null && k.daily_limit >= 0 && k.daily_used >= k.daily_limit);
-      const state = !k.enabled ? '停用' : expired ? '已到期' : exhausted ? '额度已用完' : '启用';
+      const exhausted = (k.quota_total != null && k.quota_total >= 0 && k.quota_used + (k.reserved || 0) >= k.quota_total) || (k.daily_limit != null && k.daily_limit >= 0 && k.daily_used + (k.daily_reserved || 0) >= k.daily_limit);
+      const state = !k.enabled ? '停用' : expired ? '已到期' : exhausted ? '暂无可用额度' : '启用';
       return `<tr><td>${esc(k.name || '-')}<span class="sub mono">${esc(k.token_prefix || '')} · #${k.id}</span></td>
-      <td class="mono">${k.quota_used || 0} / ${k.quota_total == null || k.quota_total < 0 ? '∞' : k.quota_total}</td><td class="mono">${k.daily_used || 0} / ${k.daily_limit == null || k.daily_limit < 0 ? '∞' : k.daily_limit}</td>
+      <td class="mono">${k.quota_used || 0} / ${k.quota_total == null || k.quota_total < 0 ? '∞' : k.quota_total}<span class="sub">预占 ${k.reserved || 0}</span></td><td class="mono">${k.daily_used || 0} / ${k.daily_limit == null || k.daily_limit < 0 ? '∞' : k.daily_limit}<span class="sub">预占 ${k.daily_reserved || 0}</span></td>
       <td>${esc((k.models_allow || []).join(', ') || '全部模型')}<span class="sub">${esc(k.expires_at ? new Date(k.expires_at).toLocaleString() : '永不过期')}</span></td>
       <td><span class="chip ${state === '启用' ? 'c-ok' : 'c-disabled'}">${state}</span></td>
-      <td><div class="acts"><button class="ab" data-a="edit" data-id="${k.id}">编辑</button><button class="ab" data-a="toggle" data-id="${k.id}">${k.enabled ? '停用' : '启用'}</button><button class="ab" data-a="rotate" data-id="${k.id}">轮换</button><button class="ab danger" data-a="del" data-id="${k.id}">删除</button></div></td></tr>`;
+      <td><div class="acts">${k.unresolved ? `<button class="ab" data-a="resolve" data-id="${k.id}">待核实 ${k.unresolved}</button>` : ''}<button class="ab" data-a="edit" data-id="${k.id}">编辑</button><button class="ab" data-a="toggle" data-id="${k.id}">${k.enabled ? '停用' : '启用'}</button><button class="ab" data-a="rotate" data-id="${k.id}">轮换</button><button class="ab danger" data-a="del" data-id="${k.id}">删除</button></div></td></tr>`;
     }).join('') || '<tr><td colspan="6" style="padding:28px;color:var(--muted)">暂无 Key，点击「新建 Key」为中转站创建</td></tr>';
     document.querySelectorAll('#ktb .ab').forEach(b => b.onclick = () => keyAct(b.dataset.a, +b.dataset.id));
+  }
+  async function reviewUsage(id) {
+    const {items} = await api('/api/settings/usage/unresolved?key_id=' + id);
+    if (!items.length) return loadKeys();
+    modal(`<h3>核实用量 · Key #${id}</h3>
+      <p class="hint">仅在已核实上游结果后处理。结算会计入受理日，释放不计次。每次最多显示最早 100 项。</p>
+      <label class="f" for="review-operation">待核实请求</label>
+      <select id="review-operation">${items.map(x => `<option value="${esc(x.operation_id)}">${esc(x.accounting_day)} · ${esc(x.kind)} · ${esc(x.operation_id)} · ${esc(x.reason)}</option>`).join('')}</select>
+      <label class="f" for="review-note">核实依据（请勿填写密钥）</label>
+      <input id="review-note" type="text" maxlength="300" />
+      <div class="foot"><button class="btn" data-cancel>取消</button><button class="btn" data-outcome="released">释放</button><button class="btn primary" data-outcome="settled">结算</button></div>`, m => {
+      $('[data-cancel]', m).onclick = () => m.remove();
+      m.querySelectorAll('[data-outcome]').forEach(button => button.onclick = async () => {
+        const note = $('#review-note', m).value.trim();
+        const operation = $('#review-operation', m).value;
+        if (!note) return toast('请填写核实依据', true);
+        if (!await ask(`确认${button.textContent}请求 ${operation}？此操作会写入审计记录。`)) return;
+        try {
+          await api('/api/settings/usage/' + encodeURIComponent(operation) + '/resolve', {method: 'POST', body: {outcome: button.dataset.outcome, note}});
+          m.remove();
+          await loadKeys();
+        } catch (error) { toast(error.message, true); }
+      });
+    });
   }
   async function keyAct(act, id) {
     try {
       const row = keyItems.find(x => x.id === id);
+      if (act === 'resolve') return await reviewUsage(id);
       if (act === 'edit') return editKey(row);
       if (act === 'del') { if (!await ask('删除后该 Key 立即失效，继续？')) return; await api('/api/settings/keys/' + id, { method: 'DELETE' }); }
       else if (act === 'rotate') { if (!await ask('轮换后旧密钥立即失效，额度和限制保留，继续？')) return; const r = await api('/api/settings/keys/' + id + '/rotate', { method: 'POST' }); showNewKey(r.item); }

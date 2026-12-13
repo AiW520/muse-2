@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from contextlib import nullcontext
 from typing import Any
 
 from app.db import get_db
@@ -95,6 +96,7 @@ def finish_task_log(
     media_urls: list[str] | None = None,
     status: int | None = None,
     error: str | None = None,
+    connection=None,
 ) -> None:
     """把创建任务那条日志更新成最终结果，避免画廊里再留一张「已受理」。"""
     if not upstream_task_id:
@@ -114,7 +116,7 @@ def finish_task_log(
         return
     args.append(upstream_task_id)
     try:
-        with get_db() as conn:
+        with (get_db() if connection is None else nullcontext(connection)) as conn:
             conn.execute(
                 f"""
                 UPDATE call_logs
@@ -125,6 +127,8 @@ def finish_task_log(
                 args,
             )
     except Exception:
+        if connection is not None:
+            raise
         logger.exception("failed to finish task log")
 
 
@@ -193,9 +197,10 @@ def write_call_log(
     account_id: str | None = None,
     attempts: list[dict[str, Any]] | None = None,
     log: list[dict[str, Any]] | None = None,
+    connection=None,
 ) -> None:
     try:
-        with get_db() as conn:
+        with (get_db() if connection is None else nullcontext(connection)) as conn:
             conn.execute(
                 """
                 INSERT INTO call_logs(
@@ -217,8 +222,8 @@ def write_call_log(
                     latency_ms,
                     key_prefix(key),
                     key_id,
-                    (error or None)[:500] if error else None,
-                    (prompt_preview or None)[:200] if prompt_preview else None,
+                    error[:500] if error else None,
+                    prompt_preview[:200] if prompt_preview else None,
                     upstream_task_id,
                     json.dumps(media_urls, ensure_ascii=False) if media_urls else None,
                     request_id,
@@ -229,4 +234,6 @@ def write_call_log(
                 ),
             )
     except Exception:
+        if connection is not None:
+            raise
         logger.exception("failed to write call_log")

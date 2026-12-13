@@ -4,29 +4,29 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
 import time
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse
 
 from app.auth_admin import get_session_user
 from app.auth_api import (
+    KeyAccountingRoute,
     extract_bearer,
     openai_http_error,
     require_bearer_key,
-    source_for_request,
-    validate_bearer_key_detailed,
     require_generation_key,
     reserve_generation,
-    KeyAccountingRoute,
+    source_for_request,
+    validate_bearer_key_detailed,
 )
 from app.call_log import write_call_log
 from app.config import get_settings
-from app.muse_engine.scheduler import SchedulingError
 from app.media_rewrite import is_safe_media_name
+from app.muse_engine.scheduler import SchedulingError
+from app.request_context import principal
 
 router = APIRouter(prefix="/v1", tags=["v1"], route_class=KeyAccountingRoute)
 
@@ -35,10 +35,13 @@ router = APIRouter(prefix="/v1", tags=["v1"], route_class=KeyAccountingRoute)
 def _map_engine_error(exc: Exception):
     if isinstance(exc, HTTPException):
         raise exc
-    from app.muse_engine.engine import MuseAuthError, MuseGenerationError, MuseProxyError
+    from app.muse_engine.engine import (
+        MuseAuthError,
+        MuseGenerationError,
+        MuseProxyError,
+    )
     from app.muse_engine.prompts import PromptError
     from app.muse_engine.service import EMPTY_POOL_MSG
-
     from app.upstream_errors import UpstreamHTTPError
     if isinstance(exc, UpstreamHTTPError):
         status = exc.status_code if exc.status_code in (403, 429) else 502
@@ -67,20 +70,31 @@ def _map_engine_error(exc: Exception):
     raise openai_http_error(502, msg, code="muse_engine_error") from exc
 
 
-def _task_id_of(resp: Any) -> str | None:
-    """queue_image_task returns a JSONResponse; videos return a dict."""
-    if isinstance(resp, dict):
-        tid = resp.get("id") or resp.get("task_id")
-        return str(tid) if tid else None
-    body = getattr(resp, "body", None)
-    if body:
-        try:
-            data = json.loads(body)
-            tid = data.get("id") or data.get("task_id")
-            return str(tid) if tid else None
-        except Exception:
-            return None
-    return None
+def _failure_status(exc: Exception) -> int:
+    try:
+        _map_engine_error(exc)
+    except HTTPException as error:
+        return error.status_code
+    return 502
+
+
+def _task_log(request: Request, key: str, kind: str, started: float, prompt: str):
+    fields = {
+        "method": "POST", "path": request.url.path,
+        "api_type": "chat" if kind == "stream" else kind, "stream": kind == "stream",
+        "model": request.state.generation_model, "source": source_for_request(request),
+        "key": key, "key_id": request.state.key_id, "status": None,
+        "prompt_preview": prompt[:160],
+    }
+
+    def write(connection, task_id):
+        if request.state.success_accounting:
+            from app.usage import reserve
+            reserve(connection, request.state.key_row, request.state.generation_model, task_id, kind)
+        write_call_log(connection=connection, upstream_task_id=task_id,
+                       latency_ms=int((time.time() - started) * 1000), **fields)
+
+    return write
 
 
 def _collect_image_refs(body: dict[str, Any]) -> list[str]:
@@ -137,7 +151,11 @@ async def chat_completions(
     request: Request,
     key: str = Depends(require_generation_key),
 ):
-    from app.muse_engine.engine import MuseAuthError, MuseGenerationError, MuseProxyError
+    from app.muse_engine.engine import (
+        MuseAuthError,
+        MuseGenerationError,
+        MuseProxyError,
+    )
     from app.muse_engine.service import chat_completions as local_chat
 
     body = await request.json()
@@ -149,6 +167,11 @@ async def chat_completions(
             prompt = msgs[-1]["content"].strip()[:160]
         elif isinstance(body.get("prompt"), str):
             prompt = body["prompt"].strip()[:160]
+    if request.state.success_accounting:
+        try:
+            return await local_chat(body, on_stream_create=_task_log(request, key, "stream", t0, prompt or ""))
+        except Exception as exc:
+            _map_engine_error(exc)
     try:
         resp = await local_chat(body if isinstance(body, dict) else {})
         await asyncio.to_thread(write_call_log,
@@ -172,7 +195,7 @@ async def chat_completions(
             api_type="chat",
             model=(body or {}).get("model") if isinstance(body, dict) else None,
             stream=bool((body or {}).get("stream")) if isinstance(body, dict) else False,
-            status=429 if isinstance(exc, SchedulingError) else 502,
+            status=_failure_status(exc),
             latency_ms=int((time.time() - t0) * 1000),
             source=source_for_request(request),
             key=key,
@@ -203,8 +226,6 @@ async def images_generations(
     if not prompt:
         raise openai_http_error(400, "prompt required", code="invalid_request")
     t0 = time.time()
-    acc_label = ""
-    _acc = None
     try:
         refs_raw = _collect_image_refs(body)
         refs = await asyncio.to_thread(prepare_reference_images, refs_raw)
@@ -220,27 +241,17 @@ async def images_generations(
         timeout = body.get("timeout")
         async_mode = bool(body.get("async") or body.get("async_"))
         if async_mode:
-            resp = queue_image_task(
+            return await asyncio.to_thread(
+                queue_image_task,
                 prompt=prompt,
                 api_prompt=api_prompt,
                 reference_images=refs,
                 size=body.get("size"),
                 response_format=body.get("response_format") or "url",
                 timeout=int(timeout) if timeout else None,
+                on_create=_task_log(request, key, "image", t0, prompt),
+                owner_id=principal(request),
             )
-            await asyncio.to_thread(write_call_log,
-                path="/v1/images/generations",
-                method="POST",
-                api_type="image",
-                model=body.get("model"),
-                status=202,
-                latency_ms=int((time.time() - t0) * 1000),
-                source=source_for_request(request),
-                key=key,
-                key_id=getattr(request.state, "key_id", None),
-                prompt_preview=prompt[:160],
-            )
-            return resp
         res, _acc = await run_generation_async(
             api_prompt,
             "image",
@@ -288,7 +299,7 @@ async def images_generations(
             method="POST",
             api_type="image",
             model=body.get("model"),
-            status=429 if isinstance(exc, SchedulingError) else 502,
+            status=_failure_status(exc),
             latency_ms=int((time.time() - t0) * 1000),
             source=source_for_request(request),
             key=key,
@@ -304,7 +315,11 @@ async def images_edits(
     request: Request,
     key: str = Depends(require_generation_key),
 ):
-    from app.muse_engine.engine import MAX_REFERENCE_IMAGES
+    from app.muse_engine.engine import (
+        MAX_REFERENCE_IMAGE_BYTES,
+        MAX_REFERENCE_IMAGES,
+        MAX_REFERENCE_TOTAL_BYTES,
+    )
     from app.muse_engine.prompts import PromptError, build_image_prompt, reference_kinds
     from app.muse_engine.service import (
         image_response,
@@ -328,28 +343,46 @@ async def images_edits(
     try:
         if "multipart/form-data" in content_type:
             form = await request.form(max_files=MAX_REFERENCE_IMAGES, max_fields=40)
-            async_mode = str(form.get("async") or "").lower() in ("1", "true", "yes")
-            prompt = str(form.get("prompt") or "")
-            model = str(form.get("model") or "muse-image")
-            size = form.get("size")
-            aspect_ratio = form.get("aspect_ratio")
-            response_format = str(form.get("response_format") or "url")
-            extra = form.get("extra")
-            if form.get("timeout") not in (None, ""):
-                timeout = int(form.get("timeout"))  # type: ignore[arg-type]
-            # collect UploadFile / string refs
+
+            def field(name: str) -> str | None:
+                value = form.get(name)
+                if value is not None and not isinstance(value, str):
+                    raise openai_http_error(400, f"{name} 必须为文本", code="invalid_request")
+                return value
+
+            async_mode = (field("async") or "").lower() in ("1", "true", "yes")
+            prompt = field("prompt") or ""
+            model = field("model") or "muse-image"
+            size = field("size")
+            aspect_ratio = field("aspect_ratio")
+            response_format = field("response_format") or "url"
+            extra = field("extra")
+            raw_timeout = field("timeout")
+            if raw_timeout:
+                try:
+                    timeout = int(raw_timeout)
+                except ValueError as exc:
+                    raise openai_http_error(400, "timeout 必须为整数", code="invalid_request") from exc
+            upload_bytes = 0
+            # Bound reads even when a multipart part does not declare a length.
             for key_name in ("image", "images", "mask"):
                 vals = form.getlist(key_name) if hasattr(form, "getlist") else [form.get(key_name)]
                 for v in vals:
                     if v is None:
                         continue
-                    if hasattr(v, "read"):
-                        data = await v.read()
+                    if not isinstance(v, str):
+                        limit = min(MAX_REFERENCE_IMAGE_BYTES, MAX_REFERENCE_TOTAL_BYTES - upload_bytes)
+                        if v.size is not None and v.size > limit:
+                            raise openai_http_error(413, "参考素材超过大小限制", code="payload_too_large")
+                        data = await v.read(limit + 1)
+                        if len(data) > limit:
+                            raise openai_http_error(413, "参考素材超过大小限制", code="payload_too_large")
+                        upload_bytes += len(data)
                         mime = getattr(v, "content_type", None) or "application/octet-stream"
                         refs_raw.append(
                             f"data:{mime};base64,{base64.b64encode(data).decode()}"
                         )
-                    elif isinstance(v, str) and v.strip():
+                    elif v.strip():
                         refs_raw.append(v.strip())
         else:
             body = await request.json()
@@ -382,28 +415,17 @@ async def images_edits(
             ref_count=len(refs),
         )
         if async_mode:
-            resp = queue_image_task(
+            return await asyncio.to_thread(
+                queue_image_task,
                 prompt=prompt,
                 api_prompt=api_prompt,
                 reference_images=refs,
                 size=size,
                 response_format=response_format,
                 timeout=int(timeout) if timeout else None,
+                on_create=_task_log(request, key, "image", t0, prompt),
+                owner_id=principal(request),
             )
-            await asyncio.to_thread(write_call_log,
-                path="/v1/images/edits",
-                method="POST",
-                api_type="image",
-                model=model,
-                status=202,
-                upstream_task_id=_task_id_of(resp),
-                latency_ms=int((time.time() - t0) * 1000),
-                source=source_for_request(request),
-                key=key,
-                key_id=getattr(request.state, "key_id", None),
-                prompt_preview=prompt[:160],
-            )
-            return resp
         res, _acc = await run_generation_async(
             api_prompt,
             "image",
@@ -440,14 +462,12 @@ async def images_edits(
     except PromptError as exc:
         raise openai_http_error(400, str(exc), code="invalid_request") from exc
     except Exception as exc:  # noqa: BLE001
-        if getattr(exc, "status_code", None):
-            raise
         await asyncio.to_thread(write_call_log,
             path="/v1/images/edits",
             method="POST",
             api_type="image",
             model=model,
-            status=429 if isinstance(exc, SchedulingError) else 502,
+            status=_failure_status(exc),
             latency_ms=int((time.time() - t0) * 1000),
             source=source_for_request(request),
             key=key,
@@ -474,8 +494,6 @@ async def images_tasks_create(
     if not prompt:
         raise openai_http_error(400, "prompt required", code="invalid_request")
     t0 = time.time()
-    acc_label = ""
-    _acc = None
     try:
         refs_raw = _collect_image_refs(body)
         refs = await asyncio.to_thread(prepare_reference_images, refs_raw)
@@ -488,7 +506,8 @@ async def images_tasks_create(
             kinds=kinds,
             ref_count=len(refs),
         )
-        resp = queue_image_task(
+        return await asyncio.to_thread(
+            queue_image_task,
             prompt=prompt,
             api_prompt=api_prompt,
             reference_images=refs,
@@ -498,21 +517,9 @@ async def images_tasks_create(
             idempotency_key=idempotency_key,
             idempotency_scope=str(request.state.key_id) if request.state.key_id else key,
             on_admit=lambda: reserve_generation(request),
+            on_create=_task_log(request, key, "image", t0, prompt),
+            owner_id=principal(request),
         )
-        await asyncio.to_thread(write_call_log,
-            path="/v1/images/tasks",
-            method="POST",
-            api_type="image",
-            model=body.get("model"),
-            status=202,
-            upstream_task_id=_task_id_of(resp),
-            latency_ms=int((time.time() - t0) * 1000),
-            source=source_for_request(request),
-            key=key,
-            key_id=getattr(request.state, "key_id", None),
-            prompt_preview=prompt[:160],
-        )
-        return resp
     except PromptError as exc:
         raise openai_http_error(400, str(exc), code="invalid_request") from exc
     except Exception as exc:  # noqa: BLE001
@@ -521,7 +528,7 @@ async def images_tasks_create(
             method="POST",
             api_type="image",
             model=body.get("model"),
-            status=429 if isinstance(exc, SchedulingError) else 502,
+            status=_failure_status(exc),
             latency_ms=int((time.time() - t0) * 1000),
             source=source_for_request(request),
             key=key,
@@ -541,7 +548,10 @@ async def images_tasks_get(
     from app.muse_engine.service import get_image_task_view
 
     try:
-        out = await asyncio.to_thread(get_image_task_view, task_id)
+        out = await asyncio.to_thread(
+            get_image_task_view, task_id, owner_id=principal(request),
+            admin=request.state.key_kind == "console",
+        )
     except Exception as exc:
         _map_engine_error(exc)
     if not out:
@@ -579,35 +589,24 @@ async def videos_create(
             kinds=kinds,
             ref_count=len(refs),
         )
-        out = queue_video_task(
+        return await asyncio.to_thread(
+            queue_video_task,
             prompt=prompt,
             api_prompt=api_prompt,
             reference_images=refs,
             timeout=int(body["timeout"]) if body.get("timeout") else None,
+            on_create=_task_log(request, key, "video", t0, prompt),
+            owner_id=principal(request),
         )
-        await asyncio.to_thread(write_call_log,
-            path="/v1/videos",
-            method="POST",
-            api_type="video",
-            model=body.get("model"),
-            status=200,
-            latency_ms=int((time.time() - t0) * 1000),
-            source=source_for_request(request),
-            key=key,
-            key_id=getattr(request.state, "key_id", None),
-            prompt_preview=prompt[:160],
-            upstream_task_id=out.get("id"),
-        )
-        return out
     except PromptError as exc:
         raise openai_http_error(400, str(exc), code="invalid_request") from exc
     except Exception as exc:  # noqa: BLE001
         await asyncio.to_thread(write_call_log,
-            path="/v1/videos",
+            path=request.url.path,
             method="POST",
             api_type="video",
             model=body.get("model"),
-            status=429 if isinstance(exc, SchedulingError) else 502,
+            status=_failure_status(exc),
             latency_ms=int((time.time() - t0) * 1000),
             source=source_for_request(request),
             key=key,
@@ -628,7 +627,10 @@ async def videos_get(
     from app.muse_engine.service import get_video_task_view
 
     try:
-        out = await asyncio.to_thread(get_video_task_view, video_id)
+        out = await asyncio.to_thread(
+            get_video_task_view, video_id, owner_id=principal(request),
+            admin=request.state.key_kind == "console",
+        )
     except Exception as exc:
         _map_engine_error(exc)
     if not out:
@@ -646,32 +648,22 @@ async def get_media(
     if not is_safe_media_name(name):
         raise openai_http_error(400, "非法文件名", code="invalid_media_name")
 
-    key: str | None = None
-    source = "external"
     if settings.media_auth_required:
-        bearer = extract_bearer(authorization)
-        if bearer:
-            key, kind, row = validate_bearer_key_detailed(authorization)
+        from app.media_access import owner
+
+        owner_id = await asyncio.to_thread(owner, name)
+        admin_session = bool(get_session_user(request)) and (bool(owner_id) or settings.console_generate_enabled)
+        if extract_bearer(authorization):
+            token, kind, row = await asyncio.to_thread(validate_bearer_key_detailed, authorization)
             request.state.key_kind = kind
             request.state.key_id = int(row["id"]) if row else None
-            request.state.key_row = row
-            request.state.charge_key = False
-            source = "admin_console" if kind == "console" else "external"
-        elif get_session_user(request) and settings.console_generate_enabled:
-            request.state.key_kind = "console"
-            source = "admin_console"
-            key = None
-        else:
-            raise openai_http_error(
-                401,
-                "Missing Authorization: Bearer <key>",
-                code="missing_api_key",
-            )
-    else:
-        key = extract_bearer(authorization)
+            request.state.api_key = token
+            if owner_id and not (kind == "console" or principal(request) == owner_id):
+                raise openai_http_error(404, "media not found", code="not_found")
+        elif not admin_session:
+            raise openai_http_error(401, "Missing Authorization: Bearer <key>", code="missing_api_key")
 
     from app.muse_engine.service import media_path
-
     from app.object_storage import delivery
     try:
         stored = await asyncio.to_thread(delivery, name)

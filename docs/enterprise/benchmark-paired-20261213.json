@@ -1,0 +1,1278 @@
+{
+  "original": [
+    {
+      "started_at": "2026-12-13T05:40:19.828379+00:00",
+      "environment": {
+        "python": "3.12.16",
+        "os": "Darwin",
+        "architecture": "arm64",
+        "logical_cpus": 10
+      },
+      "scope": "Local ASGI load generator + gateway + HTTP mock in one process. Not Muse capacity.",
+      "limitations": "Burst/repeated waves, not network ingress capacity; RSS/CPU include mock and clients. Queue time measured from submit to work start, account acquisition measured separately. Mock bypasses Muse authentication, Noise and media transfers; account daily limits/spacing disabled in isolated DB only.",
+      "complete": true,
+      "results": [
+        {
+          "clients": 100,
+          "rounds": 1,
+          "requests": 100,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 100,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 1.159,
+          "throughput_requests_sec": 86.29,
+          "successful_requests_sec": 86.29,
+          "status_counts": {
+            "200": 100
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 822.84,
+            "p95": 1109.81,
+            "p99": 1125.28
+          },
+          "success_latency_ms": {
+            "p50": 822.83,
+            "p95": 1109.81,
+            "p99": 1125.28
+          },
+          "queue_wait_ms": {
+            "p50": 232.5,
+            "p95": 458.4,
+            "p99": 478.16
+          },
+          "account_wait_ms": {
+            "p50": 24.12,
+            "p95": 86.67,
+            "p99": 97.72
+          },
+          "event_loop_lag_ms": {
+            "p50": 0.88,
+            "p95": 38.32,
+            "max": 105.88
+          },
+          "peak_queued": 67,
+          "key_calls_charged": 100,
+          "account_calls": 100,
+          "upstream_calls": 100,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 13,
+          "peak_threads": 85,
+          "process_peak_rss_mib": 93.67,
+          "cpu_seconds": 6.044,
+          "cpu_average_one_core_percent": 521.5,
+          "database": "sqlite",
+          "coordination": "local"
+        },
+        {
+          "clients": 500,
+          "rounds": 1,
+          "requests": 500,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 500,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 5.453,
+          "throughput_requests_sec": 91.69,
+          "successful_requests_sec": 91.69,
+          "status_counts": {
+            "200": 500
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 3702.51,
+            "p95": 5244.14,
+            "p99": 5350.76
+          },
+          "success_latency_ms": {
+            "p50": 3702.51,
+            "p95": 5244.13,
+            "p99": 5350.76
+          },
+          "queue_wait_ms": {
+            "p50": 1692.98,
+            "p95": 2625.08,
+            "p99": 2728.35
+          },
+          "account_wait_ms": {
+            "p50": 20.18,
+            "p95": 98.02,
+            "p99": 110.32
+          },
+          "event_loop_lag_ms": {
+            "p50": 0.72,
+            "p95": 61.54,
+            "max": 109.9
+          },
+          "peak_queued": 389,
+          "key_calls_charged": 500,
+          "account_calls": 500,
+          "upstream_calls": 500,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 12,
+          "peak_threads": 85,
+          "process_peak_rss_mib": 112.05,
+          "cpu_seconds": 31.256,
+          "cpu_average_one_core_percent": 573.2,
+          "database": "sqlite",
+          "coordination": "local"
+        },
+        {
+          "clients": 1000,
+          "rounds": 1,
+          "requests": 1000,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 1000,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 11.012,
+          "throughput_requests_sec": 90.81,
+          "successful_requests_sec": 90.81,
+          "status_counts": {
+            "200": 1000
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 7482.89,
+            "p95": 10535.58,
+            "p99": 10805.75
+          },
+          "success_latency_ms": {
+            "p50": 7482.89,
+            "p95": 10535.57,
+            "p99": 10805.74
+          },
+          "queue_wait_ms": {
+            "p50": 3756.36,
+            "p95": 5419.27,
+            "p99": 5625.44
+          },
+          "account_wait_ms": {
+            "p50": 19.25,
+            "p95": 101.81,
+            "p99": 166.6
+          },
+          "event_loop_lag_ms": {
+            "p50": 0.8,
+            "p95": 56.43,
+            "max": 168.64
+          },
+          "peak_queued": 803,
+          "key_calls_charged": 1000,
+          "account_calls": 1000,
+          "upstream_calls": 1000,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 13,
+          "peak_threads": 87,
+          "process_peak_rss_mib": 135.52,
+          "cpu_seconds": 61.419,
+          "cpu_average_one_core_percent": 557.8,
+          "database": "sqlite",
+          "coordination": "local"
+        }
+      ]
+    },
+    {
+      "started_at": "2026-12-13T05:40:58.585229+00:00",
+      "environment": {
+        "python": "3.12.16",
+        "os": "Darwin",
+        "architecture": "arm64",
+        "logical_cpus": 10
+      },
+      "scope": "Local ASGI load generator + gateway + HTTP mock in one process. Not Muse capacity.",
+      "limitations": "Burst/repeated waves, not network ingress capacity; RSS/CPU include mock and clients. Queue time measured from submit to work start, account acquisition measured separately. Mock bypasses Muse authentication, Noise and media transfers; account daily limits/spacing disabled in isolated DB only.",
+      "complete": true,
+      "results": [
+        {
+          "clients": 100,
+          "rounds": 1,
+          "requests": 100,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 100,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 1.108,
+          "throughput_requests_sec": 90.27,
+          "successful_requests_sec": 90.27,
+          "status_counts": {
+            "200": 100
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 769.61,
+            "p95": 1060.1,
+            "p99": 1082.83
+          },
+          "success_latency_ms": {
+            "p50": 769.6,
+            "p95": 1060.09,
+            "p99": 1082.83
+          },
+          "queue_wait_ms": {
+            "p50": 237.62,
+            "p95": 476.41,
+            "p99": 518.08
+          },
+          "account_wait_ms": {
+            "p50": 19.65,
+            "p95": 49.84,
+            "p99": 59.38
+          },
+          "event_loop_lag_ms": {
+            "p50": 1.0,
+            "p95": 28.21,
+            "max": 72.59
+          },
+          "peak_queued": 68,
+          "key_calls_charged": 100,
+          "account_calls": 100,
+          "upstream_calls": 100,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 12,
+          "peak_threads": 85,
+          "process_peak_rss_mib": 97.38,
+          "cpu_seconds": 6.066,
+          "cpu_average_one_core_percent": 547.6,
+          "database": "sqlite",
+          "coordination": "local"
+        },
+        {
+          "clients": 500,
+          "rounds": 1,
+          "requests": 500,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 500,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 5.454,
+          "throughput_requests_sec": 91.67,
+          "successful_requests_sec": 91.67,
+          "status_counts": {
+            "200": 500
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 3708.76,
+            "p95": 5230.15,
+            "p99": 5346.96
+          },
+          "success_latency_ms": {
+            "p50": 3708.75,
+            "p95": 5230.14,
+            "p99": 5346.95
+          },
+          "queue_wait_ms": {
+            "p50": 1711.95,
+            "p95": 2572.71,
+            "p99": 2688.28
+          },
+          "account_wait_ms": {
+            "p50": 19.61,
+            "p95": 91.92,
+            "p99": 117.6
+          },
+          "event_loop_lag_ms": {
+            "p50": 0.8,
+            "p95": 73.51,
+            "max": 130.4
+          },
+          "peak_queued": 388,
+          "key_calls_charged": 500,
+          "account_calls": 500,
+          "upstream_calls": 500,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 13,
+          "peak_threads": 85,
+          "process_peak_rss_mib": 113.02,
+          "cpu_seconds": 31.307,
+          "cpu_average_one_core_percent": 574.0,
+          "database": "sqlite",
+          "coordination": "local"
+        },
+        {
+          "clients": 1000,
+          "rounds": 1,
+          "requests": 1000,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 1000,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 11.036,
+          "throughput_requests_sec": 90.61,
+          "successful_requests_sec": 90.61,
+          "status_counts": {
+            "200": 1000
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 7520.49,
+            "p95": 10598.62,
+            "p99": 10840.89
+          },
+          "success_latency_ms": {
+            "p50": 7520.48,
+            "p95": 10598.61,
+            "p99": 10840.89
+          },
+          "queue_wait_ms": {
+            "p50": 3783.09,
+            "p95": 5316.91,
+            "p99": 5450.17
+          },
+          "account_wait_ms": {
+            "p50": 19.53,
+            "p95": 86.33,
+            "p99": 119.99
+          },
+          "event_loop_lag_ms": {
+            "p50": 0.81,
+            "p95": 60.73,
+            "max": 159.14
+          },
+          "peak_queued": 783,
+          "key_calls_charged": 1000,
+          "account_calls": 1000,
+          "upstream_calls": 1000,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 12,
+          "peak_threads": 86,
+          "process_peak_rss_mib": 135.23,
+          "cpu_seconds": 60.862,
+          "cpu_average_one_core_percent": 551.5,
+          "database": "sqlite",
+          "coordination": "local"
+        }
+      ]
+    },
+    {
+      "started_at": "2026-12-13T05:41:37.155581+00:00",
+      "environment": {
+        "python": "3.12.16",
+        "os": "Darwin",
+        "architecture": "arm64",
+        "logical_cpus": 10
+      },
+      "scope": "Local ASGI load generator + gateway + HTTP mock in one process. Not Muse capacity.",
+      "limitations": "Burst/repeated waves, not network ingress capacity; RSS/CPU include mock and clients. Queue time measured from submit to work start, account acquisition measured separately. Mock bypasses Muse authentication, Noise and media transfers; account daily limits/spacing disabled in isolated DB only.",
+      "complete": true,
+      "results": [
+        {
+          "clients": 100,
+          "rounds": 1,
+          "requests": 100,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 100,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 1.109,
+          "throughput_requests_sec": 90.18,
+          "successful_requests_sec": 90.18,
+          "status_counts": {
+            "200": 100
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 786.82,
+            "p95": 1062.39,
+            "p99": 1091.27
+          },
+          "success_latency_ms": {
+            "p50": 786.81,
+            "p95": 1062.39,
+            "p99": 1091.26
+          },
+          "queue_wait_ms": {
+            "p50": 253.86,
+            "p95": 468.22,
+            "p99": 494.71
+          },
+          "account_wait_ms": {
+            "p50": 17.91,
+            "p95": 68.52,
+            "p99": 80.81
+          },
+          "event_loop_lag_ms": {
+            "p50": 1.19,
+            "p95": 17.25,
+            "max": 103.14
+          },
+          "peak_queued": 68,
+          "key_calls_charged": 100,
+          "account_calls": 100,
+          "upstream_calls": 100,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 15,
+          "peak_threads": 87,
+          "process_peak_rss_mib": 93.86,
+          "cpu_seconds": 6.179,
+          "cpu_average_one_core_percent": 557.2,
+          "database": "sqlite",
+          "coordination": "local"
+        },
+        {
+          "clients": 500,
+          "rounds": 1,
+          "requests": 500,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 500,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 5.481,
+          "throughput_requests_sec": 91.22,
+          "successful_requests_sec": 91.22,
+          "status_counts": {
+            "200": 500
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 3729.14,
+            "p95": 5287.61,
+            "p99": 5385.14
+          },
+          "success_latency_ms": {
+            "p50": 3729.14,
+            "p95": 5287.6,
+            "p99": 5385.13
+          },
+          "queue_wait_ms": {
+            "p50": 1660.13,
+            "p95": 2557.85,
+            "p99": 2665.35
+          },
+          "account_wait_ms": {
+            "p50": 19.34,
+            "p95": 99.88,
+            "p99": 118.67
+          },
+          "event_loop_lag_ms": {
+            "p50": 0.83,
+            "p95": 62.84,
+            "max": 130.74
+          },
+          "peak_queued": 380,
+          "key_calls_charged": 500,
+          "account_calls": 500,
+          "upstream_calls": 500,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 15,
+          "peak_threads": 87,
+          "process_peak_rss_mib": 113.62,
+          "cpu_seconds": 30.874,
+          "cpu_average_one_core_percent": 563.3,
+          "database": "sqlite",
+          "coordination": "local"
+        },
+        {
+          "clients": 1000,
+          "rounds": 1,
+          "requests": 1000,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 1000,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 11.379,
+          "throughput_requests_sec": 87.88,
+          "successful_requests_sec": 87.88,
+          "status_counts": {
+            "200": 1000
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 7800.08,
+            "p95": 10899.13,
+            "p99": 11170.3
+          },
+          "success_latency_ms": {
+            "p50": 7800.07,
+            "p95": 10899.13,
+            "p99": 11170.3
+          },
+          "queue_wait_ms": {
+            "p50": 4050.12,
+            "p95": 5684.44,
+            "p99": 5880.63
+          },
+          "account_wait_ms": {
+            "p50": 22.77,
+            "p95": 98.34,
+            "p99": 131.29
+          },
+          "event_loop_lag_ms": {
+            "p50": 0.77,
+            "p95": 76.65,
+            "max": 145.13
+          },
+          "peak_queued": 779,
+          "key_calls_charged": 1000,
+          "account_calls": 1000,
+          "upstream_calls": 1000,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 12,
+          "peak_threads": 85,
+          "process_peak_rss_mib": 131.84,
+          "cpu_seconds": 62.646,
+          "cpu_average_one_core_percent": 550.6,
+          "database": "sqlite",
+          "coordination": "local"
+        }
+      ]
+    }
+  ],
+  "improved": [
+    {
+      "started_at": "2026-12-13T05:40:39.925651+00:00",
+      "environment": {
+        "python": "3.12.16",
+        "os": "Darwin",
+        "architecture": "arm64",
+        "logical_cpus": 10
+      },
+      "scope": "Local ASGI load generator + gateway + HTTP mock in one process. Not Muse capacity.",
+      "limitations": "Burst/repeated waves, not network ingress capacity; RSS/CPU include mock and clients. Queue time measured from submit to work start, account acquisition measured separately. Mock bypasses Muse authentication, Noise and media transfers; account daily limits/spacing disabled in isolated DB only.",
+      "complete": true,
+      "results": [
+        {
+          "clients": 100,
+          "rounds": 1,
+          "requests": 100,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 100,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 1.036,
+          "throughput_requests_sec": 96.51,
+          "successful_requests_sec": 96.51,
+          "status_counts": {
+            "200": 100
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 734.51,
+            "p95": 995.23,
+            "p99": 1011.24
+          },
+          "success_latency_ms": {
+            "p50": 734.5,
+            "p95": 995.23,
+            "p99": 1011.23
+          },
+          "queue_wait_ms": {
+            "p50": 190.5,
+            "p95": 408.64,
+            "p99": 438.62
+          },
+          "account_wait_ms": {
+            "p50": 15.7,
+            "p95": 83.46,
+            "p99": 86.04
+          },
+          "event_loop_lag_ms": {
+            "p50": 1.0,
+            "p95": 32.82,
+            "max": 79.88
+          },
+          "peak_queued": 71,
+          "key_calls_charged": 100,
+          "account_calls": 100,
+          "upstream_calls": 100,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 14,
+          "peak_threads": 86,
+          "process_peak_rss_mib": 101.67,
+          "cpu_seconds": 5.58,
+          "cpu_average_one_core_percent": 538.5,
+          "database": "sqlite",
+          "coordination": "local"
+        },
+        {
+          "clients": 500,
+          "rounds": 1,
+          "requests": 500,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 500,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 5.044,
+          "throughput_requests_sec": 99.12,
+          "successful_requests_sec": 99.12,
+          "status_counts": {
+            "200": 500
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 3512.81,
+            "p95": 4837.59,
+            "p99": 4940.91
+          },
+          "success_latency_ms": {
+            "p50": 3512.81,
+            "p95": 4837.58,
+            "p99": 4940.91
+          },
+          "queue_wait_ms": {
+            "p50": 1479.96,
+            "p95": 2112.24,
+            "p99": 2189.59
+          },
+          "account_wait_ms": {
+            "p50": 14.77,
+            "p95": 98.96,
+            "p99": 110.03
+          },
+          "event_loop_lag_ms": {
+            "p50": 0.86,
+            "p95": 85.27,
+            "max": 152.57
+          },
+          "peak_queued": 368,
+          "key_calls_charged": 500,
+          "account_calls": 500,
+          "upstream_calls": 500,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 16,
+          "peak_threads": 89,
+          "process_peak_rss_mib": 113.42,
+          "cpu_seconds": 30.091,
+          "cpu_average_one_core_percent": 596.5,
+          "database": "sqlite",
+          "coordination": "local"
+        },
+        {
+          "clients": 1000,
+          "rounds": 1,
+          "requests": 1000,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 1000,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 10.206,
+          "throughput_requests_sec": 97.99,
+          "successful_requests_sec": 97.99,
+          "status_counts": {
+            "200": 1000
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 7181.73,
+            "p95": 9789.6,
+            "p99": 10001.02
+          },
+          "success_latency_ms": {
+            "p50": 7181.73,
+            "p95": 9789.59,
+            "p99": 10001.01
+          },
+          "queue_wait_ms": {
+            "p50": 3289.83,
+            "p95": 4356.3,
+            "p99": 4513.81
+          },
+          "account_wait_ms": {
+            "p50": 13.93,
+            "p95": 95.41,
+            "p99": 119.29
+          },
+          "event_loop_lag_ms": {
+            "p50": 0.74,
+            "p95": 74.33,
+            "max": 148.77
+          },
+          "peak_queued": 762,
+          "key_calls_charged": 1000,
+          "account_calls": 1000,
+          "upstream_calls": 1000,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 15,
+          "peak_threads": 89,
+          "process_peak_rss_mib": 132.23,
+          "cpu_seconds": 59.141,
+          "cpu_average_one_core_percent": 579.5,
+          "database": "sqlite",
+          "coordination": "local"
+        }
+      ]
+    },
+    {
+      "started_at": "2026-12-13T05:41:18.555267+00:00",
+      "environment": {
+        "python": "3.12.16",
+        "os": "Darwin",
+        "architecture": "arm64",
+        "logical_cpus": 10
+      },
+      "scope": "Local ASGI load generator + gateway + HTTP mock in one process. Not Muse capacity.",
+      "limitations": "Burst/repeated waves, not network ingress capacity; RSS/CPU include mock and clients. Queue time measured from submit to work start, account acquisition measured separately. Mock bypasses Muse authentication, Noise and media transfers; account daily limits/spacing disabled in isolated DB only.",
+      "complete": true,
+      "results": [
+        {
+          "clients": 100,
+          "rounds": 1,
+          "requests": 100,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 100,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 1.044,
+          "throughput_requests_sec": 95.8,
+          "successful_requests_sec": 95.8,
+          "status_counts": {
+            "200": 100
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 767.2,
+            "p95": 998.61,
+            "p99": 1026.67
+          },
+          "success_latency_ms": {
+            "p50": 767.19,
+            "p95": 998.61,
+            "p99": 1026.67
+          },
+          "queue_wait_ms": {
+            "p50": 204.91,
+            "p95": 387.27,
+            "p99": 387.85
+          },
+          "account_wait_ms": {
+            "p50": 16.36,
+            "p95": 75.26,
+            "p99": 88.09
+          },
+          "event_loop_lag_ms": {
+            "p50": 1.35,
+            "p95": 50.59,
+            "max": 81.47
+          },
+          "peak_queued": 64,
+          "key_calls_charged": 100,
+          "account_calls": 100,
+          "upstream_calls": 100,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 13,
+          "peak_threads": 86,
+          "process_peak_rss_mib": 94.52,
+          "cpu_seconds": 5.947,
+          "cpu_average_one_core_percent": 569.7,
+          "database": "sqlite",
+          "coordination": "local"
+        },
+        {
+          "clients": 500,
+          "rounds": 1,
+          "requests": 500,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 500,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 5.055,
+          "throughput_requests_sec": 98.91,
+          "successful_requests_sec": 98.91,
+          "status_counts": {
+            "200": 500
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 3586.28,
+            "p95": 4866.96,
+            "p99": 4966.61
+          },
+          "success_latency_ms": {
+            "p50": 3586.28,
+            "p95": 4866.95,
+            "p99": 4966.61
+          },
+          "queue_wait_ms": {
+            "p50": 1556.38,
+            "p95": 2096.42,
+            "p99": 2144.79
+          },
+          "account_wait_ms": {
+            "p50": 15.13,
+            "p95": 97.55,
+            "p99": 110.76
+          },
+          "event_loop_lag_ms": {
+            "p50": 0.98,
+            "p95": 78.62,
+            "max": 185.75
+          },
+          "peak_queued": 368,
+          "key_calls_charged": 500,
+          "account_calls": 500,
+          "upstream_calls": 500,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 16,
+          "peak_threads": 90,
+          "process_peak_rss_mib": 113.78,
+          "cpu_seconds": 29.733,
+          "cpu_average_one_core_percent": 588.2,
+          "database": "sqlite",
+          "coordination": "local"
+        },
+        {
+          "clients": 1000,
+          "rounds": 1,
+          "requests": 1000,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 1000,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 10.137,
+          "throughput_requests_sec": 98.64,
+          "successful_requests_sec": 98.64,
+          "status_counts": {
+            "200": 1000
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 7117.99,
+            "p95": 9724.41,
+            "p99": 9937.58
+          },
+          "success_latency_ms": {
+            "p50": 7117.98,
+            "p95": 9724.4,
+            "p99": 9937.58
+          },
+          "queue_wait_ms": {
+            "p50": 3028.2,
+            "p95": 4140.12,
+            "p99": 4321.05
+          },
+          "account_wait_ms": {
+            "p50": 14.13,
+            "p95": 90.63,
+            "p99": 133.58
+          },
+          "event_loop_lag_ms": {
+            "p50": 0.65,
+            "p95": 64.31,
+            "max": 188.2
+          },
+          "peak_queued": 739,
+          "key_calls_charged": 1000,
+          "account_calls": 1000,
+          "upstream_calls": 1000,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 16,
+          "peak_threads": 89,
+          "process_peak_rss_mib": 133.78,
+          "cpu_seconds": 59.704,
+          "cpu_average_one_core_percent": 588.9,
+          "database": "sqlite",
+          "coordination": "local"
+        }
+      ]
+    },
+    {
+      "started_at": "2026-12-13T05:41:57.483125+00:00",
+      "environment": {
+        "python": "3.12.16",
+        "os": "Darwin",
+        "architecture": "arm64",
+        "logical_cpus": 10
+      },
+      "scope": "Local ASGI load generator + gateway + HTTP mock in one process. Not Muse capacity.",
+      "limitations": "Burst/repeated waves, not network ingress capacity; RSS/CPU include mock and clients. Queue time measured from submit to work start, account acquisition measured separately. Mock bypasses Muse authentication, Noise and media transfers; account daily limits/spacing disabled in isolated DB only.",
+      "complete": true,
+      "results": [
+        {
+          "clients": 100,
+          "rounds": 1,
+          "requests": 100,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 100,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 1.046,
+          "throughput_requests_sec": 95.56,
+          "successful_requests_sec": 95.56,
+          "status_counts": {
+            "200": 100
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 758.48,
+            "p95": 1002.2,
+            "p99": 1025.6
+          },
+          "success_latency_ms": {
+            "p50": 758.47,
+            "p95": 1002.2,
+            "p99": 1025.59
+          },
+          "queue_wait_ms": {
+            "p50": 233.61,
+            "p95": 357.68,
+            "p99": 367.66
+          },
+          "account_wait_ms": {
+            "p50": 15.83,
+            "p95": 75.48,
+            "p99": 85.06
+          },
+          "event_loop_lag_ms": {
+            "p50": 1.35,
+            "p95": 51.06,
+            "max": 89.35
+          },
+          "peak_queued": 60,
+          "key_calls_charged": 100,
+          "account_calls": 100,
+          "upstream_calls": 100,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 15,
+          "peak_threads": 89,
+          "process_peak_rss_mib": 94.5,
+          "cpu_seconds": 5.883,
+          "cpu_average_one_core_percent": 562.2,
+          "database": "sqlite",
+          "coordination": "local"
+        },
+        {
+          "clients": 500,
+          "rounds": 1,
+          "requests": 500,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 500,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 5.106,
+          "throughput_requests_sec": 97.92,
+          "successful_requests_sec": 97.92,
+          "status_counts": {
+            "200": 500
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 3601.71,
+            "p95": 4922.01,
+            "p99": 5007.76
+          },
+          "success_latency_ms": {
+            "p50": 3601.7,
+            "p95": 4922.0,
+            "p99": 5007.75
+          },
+          "queue_wait_ms": {
+            "p50": 1521.77,
+            "p95": 2141.68,
+            "p99": 2238.76
+          },
+          "account_wait_ms": {
+            "p50": 14.62,
+            "p95": 101.75,
+            "p99": 134.83
+          },
+          "event_loop_lag_ms": {
+            "p50": 0.9,
+            "p95": 63.77,
+            "max": 135.47
+          },
+          "peak_queued": 371,
+          "key_calls_charged": 500,
+          "account_calls": 500,
+          "upstream_calls": 500,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 15,
+          "peak_threads": 89,
+          "process_peak_rss_mib": 113.58,
+          "cpu_seconds": 29.46,
+          "cpu_average_one_core_percent": 576.9,
+          "database": "sqlite",
+          "coordination": "local"
+        },
+        {
+          "clients": 1000,
+          "rounds": 1,
+          "requests": 1000,
+          "execution_capacity": 16,
+          "mock_accounts": 16,
+          "queue_capacity": 1000,
+          "key_count": 1,
+          "auth": "database_api_key",
+          "mock_delay_ms": 50.0,
+          "elapsed_sec": 10.17,
+          "throughput_requests_sec": 98.33,
+          "successful_requests_sec": 98.33,
+          "status_counts": {
+            "200": 1000
+          },
+          "error_codes": {},
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 7129.6,
+            "p95": 9735.08,
+            "p99": 9975.25
+          },
+          "success_latency_ms": {
+            "p50": 7129.59,
+            "p95": 9735.07,
+            "p99": 9975.24
+          },
+          "queue_wait_ms": {
+            "p50": 3136.77,
+            "p95": 4208.35,
+            "p99": 4351.76
+          },
+          "account_wait_ms": {
+            "p50": 15.54,
+            "p95": 95.24,
+            "p99": 111.46
+          },
+          "event_loop_lag_ms": {
+            "p50": 0.64,
+            "p95": 80.37,
+            "max": 157.33
+          },
+          "peak_queued": 734,
+          "key_calls_charged": 1000,
+          "account_calls": 1000,
+          "upstream_calls": 1000,
+          "invariants": {
+            "accounts_serial": true,
+            "capacity_respected": true,
+            "queue_bounded": true,
+            "no_duplicate_execution": true,
+            "responses_match_requests": true,
+            "accounting_matches_success": true,
+            "fully_drained": true,
+            "only_expected_responses": true
+          },
+          "passed": true,
+          "peak_active_accounts": 14,
+          "peak_threads": 87,
+          "process_peak_rss_mib": 132.66,
+          "cpu_seconds": 59.535,
+          "cpu_average_one_core_percent": 585.4,
+          "database": "sqlite",
+          "coordination": "local"
+        }
+      ]
+    }
+  ]
+}
