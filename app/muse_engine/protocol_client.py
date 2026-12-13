@@ -246,7 +246,7 @@ class HatchProtocolClient:
         except requests.Timeout:
             raise BootstrapTimeout("Muse HTTP request timed out") from None
         except requests.RequestException as exc:
-            error = MuseProxyError if self.proxy else MuseGenerationError
+            error = MuseProxyError if self.proxy and isinstance(exc, requests.exceptions.ProxyError) else MuseGenerationError
             raise error(f"Muse HTTP request failed ({type(exc).__name__})") from None
         from app.upstream_errors import check_status
         check_status(response, proxy=bool(self.proxy))
@@ -367,7 +367,7 @@ class HatchProtocolClient:
         }
         if notary:
             query["notary_token"] = notary
-        self.verification_stage = "noise"
+        self.verification_stage = "websocket"
         url = "wss://hatch.metaaivm.com/v1/noise?" + urlencode(query)
         try:
             if self.proxy:
@@ -384,6 +384,7 @@ class HatchProtocolClient:
                 },
                 proxy=self.relay.url if self.relay else None,
             )
+            self.verification_stage = "noise"
             self._mark("noise_start")
             noise = NoiseXX()
             await self.ws.send(noise.msg1())
@@ -410,7 +411,10 @@ class HatchProtocolClient:
             if self.relay:
                 self.relay.close()
                 self.relay = None
-            error = MuseProxyError if self.proxy else MuseGenerationError
+            # A timeout, TLS or upstream handshake failure doesn't establish
+            # that the shared proxy failed. Only a proxy-specific error does.
+            from websockets.exceptions import InvalidProxy, ProxyError
+            error = MuseProxyError if self.proxy and isinstance(exc, (InvalidProxy, ProxyError)) else MuseGenerationError
             raise error(f"Noise WebSocket connection failed ({type(exc).__name__})") from None
         self.receiver_task = asyncio.create_task(self._receiver())
         self.heartbeat_task = asyncio.create_task(self._heartbeat())

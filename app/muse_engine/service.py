@@ -125,6 +125,7 @@ def get_engine() -> Any:
         if _engine is None:
             cfg = engine_config()
             _engine = MuseEngine(cfg)
+            _engine.proxy_resolver = pool_store.get_proxy
             logger.info("muse_engine ready backend=cdp chromium=%s cdp=%s", cfg.chromium, cfg.cdp_port)
         return _engine
 
@@ -164,7 +165,7 @@ async def run_generation_async(*args, **kwargs):
 
 
 def _account_proxy(acc: dict[str, Any]) -> dict | None:
-    # Network identity is explicit. No global pool, SID rotation, or fallback.
+    # Network identity is explicit. An explicit route never falls back to another exit.
     return pool_store.get_proxy(str(acc.get('id') or ''))
 
 
@@ -288,10 +289,12 @@ def _note_account_failure(acc_id: str, exc: Exception) -> None:
             conn.execute("UPDATE pool_accounts SET cooldown_until=?, auth_error='上游限流，请等待 Retry-After' WHERE id=?", (int(time.time()) + (exc.retry_after or 60), acc_id))
         return
     if isinstance(exc, MuseProxyError):
-        row = pool_store.get(acc_id) or {}
-        if row.get('proxy_id'):
-            from app.proxies import mark_failed
-            mark_failed(row['proxy_id'])
+        from app import proxies
+        row = pool_store.get(acc_id)
+        if row:
+            pid = proxies.effective_id(row)
+            if pid:
+                proxies.mark_failed(pid)
         return
     if isinstance(exc, MuseAuthError):
         from app.account_security import save_validation

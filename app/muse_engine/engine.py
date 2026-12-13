@@ -561,7 +561,7 @@ class MuseEngine:
                                  timeout=12, allow_redirects=False, **proxy_options)
             except requests.RequestException as exc:
                 # 不回显请求内容：异常可能包含带凭据的代理 URL。
-                if proxy:
+                if proxy and isinstance(exc, requests.exceptions.ProxyError):
                     raise MuseProxyError(
                         f"账号代理请求失败 ({type(exc).__name__})；请检查代理连接或认证，未回退直连") from None
                 raise MuseGenerationError(
@@ -637,9 +637,11 @@ class MuseEngine:
                 except (MuseProxyError, MuseGenerationError):
                     raise
                 except requests.RequestException as exc:
-                    if proxy:
+                    if proxy and isinstance(exc, requests.exceptions.ProxyError):
                         raise MuseProxyError(
                             f"经账号代理唤醒或确认 VM 失败 ({type(exc).__name__})；未回退直连") from None
+                    if proxy:
+                        raise MuseGenerationError('工作区请求失败，未切换出口') from None
                 except Exception:
                     pass
             refreshed = (r.headers.get("x-hatch-session-refreshed") or "").strip() == "1"

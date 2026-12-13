@@ -5,7 +5,7 @@ async function accountNetworkDialog(ids, reload, account = null) {
     const [p, g] = await Promise.all([api('/api/proxies'), api('/api/account-groups')]);
     modal(`<h3>配置 ${ids.length} 个账号</h3>
       <p class="hint">修改代理后会释放旧连接，账号须重新检测才能调用。分组仅用于管理，不提供租户隔离。</p>
-      <label class="f">网络出口</label><select id="net-proxy"><option value="keep">保持原配置</option><option value="direct">明确改为直连</option>${p.items.filter(x => x.enabled).map(x => `<option value="${esc(x.id)}">${esc(x.name)} · ${esc(x.server)}</option>`).join('')}</select>
+      <label class="f">网络出口</label><select id="net-proxy"><option value="keep">保持原配置</option><option value="direct">取消独立绑定，跟随全局出口（${p.default_route?.proxy_id ? '代理' : '直连'}）</option>${p.items.filter(x => x.enabled).map(x => `<option value="${esc(x.id)}">${esc(x.name)} · ${esc(x.server)}</option>`).join('')}</select>
       <label class="f"><input type="checkbox" id="replace-groups" /> 替换分组（不勾选则保持原配置）</label>
       <div>${g.items.map(x => `<label class="f"><input type="checkbox" data-group="${esc(x.id)}" ${(account?.groups || []).some(a => a.id === x.id) ? 'checked' : ''} /> ${esc(x.name)}</label>`).join('') || '<p class="hint">请先在账号分组页面新增分组。</p>'}</div>
       <label class="f"><input type="checkbox" id="replace-tags" /> 替换标签（逗号分隔，留空清除）</label><input type="text" id="net-tags" value="${esc((account?.tags || []).join(', '))}" />
@@ -27,13 +27,44 @@ async function accountNetworkDialog(ids, reload, account = null) {
 
 async function pageProxies() {
   const main = $('#main');
-  main.innerHTML = head('proxies', '<button class="btn" id="proxy-refresh">刷新</button><button class="btn primary" id="proxy-add">新增代理</button>') + `<div class="card"><p class="hint">支持固定 HTTP、HTTPS、SOCKS5 出口。密码加密保存；异常时暂停关联账号，不自动切换出口。代理检测只验证连通性，账号需单独验证授权。</p><div class="tablewrap"><table><thead><tr><th>名称</th><th>地址 / 用户名</th><th>状态</th><th>延迟</th><th>关联账号</th><th>代理 ID</th><th>操作</th></tr></thead><tbody id="proxy-rows"></tbody></table></div></div>`;
+  main.innerHTML = head('proxies', '<button class="btn" id="proxy-refresh">刷新</button><button class="btn primary" id="proxy-add">新增代理</button>') + `<div class="card" style="margin-bottom:14px">
+    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+      <label for="default-route"><b>全局出口</b></label>
+      <select id="default-route" style="width:auto;max-width:100%;min-width:0" disabled></select>
+      <button class="btn primary" id="route-save" disabled>保存出口</button>
+      <span id="route-count" class="hint"></span>
+    </div>
+    <p class="hint">独立代理优先，未绑定的账号跟随全局出口。代理故障时暂停使用，不自动直连。变更后需重新检测受影响的账号。</p>
+  </div><div class="card"><p class="hint">支持固定 HTTP、HTTPS、SOCKS5 代理。密码加密保存。网络检测仅检查官网和实时服务的网络连通性，账号授权请在号池单独检测。</p><div class="tablewrap"><table><thead><tr><th>名称</th><th>地址 / 用户名</th><th>状态</th><th>延迟</th><th>关联账号</th><th>代理 ID</th><th>操作</th></tr></thead><tbody id="proxy-rows"></tbody></table></div></div>`;
   let items = [];
   async function load() {
     try {
-      items = (await api('/api/proxies')).items;
+      const result = await api('/api/proxies');
       if (!$('#proxy-rows')) return;
-      $('#proxy-rows').innerHTML = items.map(p => `<tr><td>${esc(p.name)}</td><td>${esc(p.server)}<div class="hint">${esc(p.username || '无认证用户')}${p.has_password ? ' · 已保存密码' : ''}</div></td><td title="${esc(p.last_error)}">${p.enabled ? ({ healthy: '连通', failed: '异常', unknown: '未检测' }[p.health] || '未检测') : '已停用'}</td><td>${p.latency_ms == null ? '—' : p.latency_ms + ' ms'}</td><td>${p.account_count}</td><td class="mono">${esc(p.id)}</td><td><button class="btn" data-id="${esc(p.id)}" data-action="edit">编辑</button> <button class="btn" data-id="${esc(p.id)}" data-action="check" ${p.enabled ? '' : 'disabled'}>检测</button> <button class="btn danger" data-id="${esc(p.id)}" data-action="delete">删除</button></td></tr>`).join('') || '<tr><td colspan="7">尚无代理，未绑定代理的账号使用直连。</td></tr>';
+      items = result.items;
+      const route = result.default_route;
+      const selected = route?.proxy_id || '';
+      const select = $('#default-route'), save = $('#route-save');
+      const choices = items.filter(p => p.id === selected || (p.enabled && p.health !== 'failed'));
+      select.innerHTML = '<option value="">直连（不使用全局代理）</option>' +
+        choices.map(p => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.server)}${!p.enabled ? '（已停用）' : p.health === 'failed' ? '（异常）' : ''}</option>`).join('');
+      if (selected && !choices.some(p => p.id === selected)) select.add(new Option('配置缺失，已暂停', selected));
+      select.value = selected;
+      select.disabled = !route;
+      $('#route-count').textContent = route ? `${route.inheriting} 个账号跟随全局出口` : '当前后端尚未支持全局出口';
+      save.disabled = true;
+      select.onchange = () => { save.disabled = select.value === selected; };
+      save.onclick = async () => {
+        const pid = select.value || null;
+        if (!await ask(`确认将全局出口切换为「${select.selectedOptions[0].text}」？${route.inheriting} 个跟随账号需要重新检测。独立绑定不受影响。`)) return;
+        save.disabled = select.disabled = true;
+        try {
+          const r = await api('/api/proxies/default', { method: 'PUT', body: {proxy_id: pid} });
+          toast(r.affected ? `已切换，请在号池重新检测 ${r.affected} 个账号` : '全局出口已保存');
+          await load();
+        } catch (e) { toast(e.message, true); save.disabled = select.disabled = false; }
+      };
+      $('#proxy-rows').innerHTML = items.map(p => `<tr><td>${esc(p.name)}${p.id === selected ? ' <span class="chip c-ok">全局</span>' : ''}</td><td>${esc(p.server)}<div class="hint">${esc(p.username || '无认证用户')}${p.has_password ? ' · 已保存密码' : ''}</div></td><td title="${esc(p.last_error)}">${p.enabled ? ({ healthy: '网络可达', failed: '异常', unknown: p.last_error ? '未确认' : '未检测' }[p.health] || '未检测') : '已停用'}${p.last_error ? `<div class="hint">${esc(p.last_error)}</div>` : ''}</td><td>${p.latency_ms == null ? '—' : p.latency_ms + ' ms'}</td><td>${p.account_count}</td><td class="mono">${esc(p.id)}</td><td><button class="btn" data-id="${esc(p.id)}" data-action="edit">编辑</button> <button class="btn" data-id="${esc(p.id)}" data-action="check" ${p.enabled ? '' : 'disabled'}>检测</button> <button class="btn danger" data-id="${esc(p.id)}" data-action="delete">删除</button></td></tr>`).join('') || '<tr><td colspan="7">尚无代理，请点击「新增代理」添加固定出口。</td></tr>';
       $('#proxy-rows').querySelectorAll('[data-action]').forEach(b => b.onclick = async () => {
         const p = items.find(x => x.id === b.dataset.id);
         if (b.dataset.action === 'edit') return edit(p);

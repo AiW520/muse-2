@@ -529,7 +529,7 @@ async function pageOverview() {
   }
   async function loadSeries() {
     let d; try { d = await api('/api/stats/series?range=' + range); } catch (_) { return; }
-    if (hover('ch-rate')) return;
+    if (!$('#ch-rate') || hover('ch-rate')) return;
     const pts = d.points || [];
     const fx = (t) => { const x = new Date(t); return range === '7d' ? `${x.getMonth() + 1}/${x.getDate()} ${p2(x.getHours())}时` : p2(x.getHours()) + ':' + p2(x.getMinutes()); };
     const fxt = (t) => { const x = new Date(t); return `${x.getMonth() + 1}/${x.getDate()} ${p2(x.getHours())}:${p2(x.getMinutes())}`; };
@@ -1241,6 +1241,7 @@ async function pageAccounts() {
       ['待验证', a.pending || 0, 'c-pending_vm'],
       ['工作区未就绪', a.workspace_required || a.pending_vm || 0, 'c-pending_vm'],
       ['代理异常', a.proxy_error || 0, 'c-invalid'],
+      ['检测未完成', a.unavailable || 0, 'c-pending_vm'],
       ['使用中', a.busy || 0, 'c-busy'],
       ['冷却', a.cooling || 0, 'c-cooling'],
       ['额度用尽', a.no_quota || 0, 'c-no_quota'],
@@ -1285,7 +1286,7 @@ async function pageAccounts() {
         <td><input type="checkbox" data-id="${a.id}" ${AS.sel.has(a.id) ? 'checked' : ''}></td>
         <td class="acc-cell"><b>${esc(a.tag || a.label || '—')}</b><div class="hint">${esc((a.tags || []).join(' · '))}</div></td>
         <td class="acc-cell">${esc(a.account || a.email || a.label || '—')}</td>
-        <td>${esc(a.proxy?.server || (a.proxy_id ? '代理不可用' : '直连'))}<div class="hint">${esc((a.groups || []).map(g => g.name).join(' · ') || '未分组')}</div></td>
+        <td>${a.proxy_source === 'global' ? '全局 · ' : a.proxy_id ? '独立 · ' : ''}${esc(a.proxy?.server || (a.effective_proxy_id || a.proxy_id ? '代理不可用' : '直连'))}<div class="hint">${esc((a.groups || []).map(g => g.name).join(' · ') || '未分组')}</div></td>
         <td>${st}${authHint ? `<div class="hint" style="max-width:260px;white-space:normal">${esc(authHint)}</div>` : ''}</td>
         <td>${expiryBadge(a)}</td>
         <td>${quotaBadge(a)}</td>
@@ -1355,7 +1356,7 @@ async function pageAccounts() {
   function importDlg() {
     modal(`<h3>导入账号</h3>
       <p class="hint">Cookie 是敏感登录凭证，仅导入你拥有授权的账号。加密保存，不回显已保存凭证。每次最多 100 个，导入后逐个检测实际授权；检测失败的账号不能调用。</p>
-      <p class="hint">文本每行一个：Cookie 或 备注名----Cookie。也支持 JSON 数组：[{"label":"名称","cookies":{"hatch_sess":"…"},"proxy_id":"可选代理 ID"}]。需要代理时请先在代理管理创建。</p>
+      <p class="hint">文本每行一个：Cookie 或 备注名----Cookie。也支持 JSON 数组：[{"label":"名称","cookies":{"hatch_sess":"…"},"proxy_id":"可选代理 ID"}]。未指定独立代理时跟随全局出口。</p>
       <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><button class="btn" id="pick">选择文件（txt / json）</button><span class="hint" id="fn" style="margin:0"></span><input type="file" id="ff" accept=".txt,.json,text/plain,application/json" class="hidden" /></div>
       <textarea id="txt" spellcheck="false" autocomplete="off" style="min-height:220px;-webkit-text-security:disc" placeholder="粘贴授权 Cookie 或 JSON…"></textarea>
       <label class="f"><input type="checkbox" id="show-import" /> 显示本次输入</label><p class="hint" id="import-state" aria-live="polite"></p>

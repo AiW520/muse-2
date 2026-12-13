@@ -110,6 +110,7 @@ def save_validation(aid, state, message, workspace=None, *, version=None):
 
 def verify_account(aid, *, recover_workspace=False):
     """Verify on a worker thread; explicit recovery may wake an existing workspace."""
+    from app import proxies
     from app.muse_engine import service
     from app.muse_engine.protocol_pool import drop_worker
     from app.muse_engine.protocol_client import HatchProtocolClient, WorkspaceNotReady, BootstrapTimeout
@@ -124,12 +125,14 @@ def verify_account(aid, *, recover_workspace=False):
         version = row['credential_version']
         error_code = None
         drop_worker(aid)
+        pid = None
         client = None
         workspace = {}
         try:
             cookies, _ = store.get_cookies(aid)
             validate_cookies(cookies)
-            proxy = store.get_proxy(aid, allow_failed=True)
+            pid = proxies.effective_id(row)
+            proxy = proxies.get_config(pid, allow_failed=True) if pid else None
             client = HatchProtocolClient(cookies, proxy=proxy)
             async def probe():
                 try:
@@ -141,9 +144,9 @@ def verify_account(aid, *, recover_workspace=False):
                     await client.close()
             asyncio.run(probe())
             workspace = dict(client.workspace)
-            if row.get('proxy_id'):
+            if pid:
                 with get_db() as conn:
-                    conn.execute("UPDATE proxies SET health='healthy',last_error=NULL WHERE id=?", (row['proxy_id'],))
+                    conn.execute("UPDATE proxies SET health='healthy',last_error=NULL WHERE id=?", (pid,))
             state, message = 'valid', ''
         except WorkspaceNotReady as exc:
             state, message, error_code = 'workspace_required', str(exc), exc.code
@@ -153,9 +156,8 @@ def verify_account(aid, *, recover_workspace=False):
             state, message = 'invalid', '授权已失效，请在官网完成登录后更新 Cookie'
         except MuseProxyError:
             state, message = 'proxy_error', '绑定代理不可用；未切换出口或直连'
-            if row.get('proxy_id'):
-                from app.proxies import mark_failed
-                mark_failed(row['proxy_id'])
+            if pid:
+                proxies.mark_failed(pid)
         except UpstreamHTTPError as exc:
             state = 'rate_limited' if exc.status_code == 429 else 'forbidden' if exc.status_code == 403 else 'unavailable'
             message = f'上游 HTTP {exc.status_code}，请检查授权或稍后重试'
@@ -168,6 +170,16 @@ def verify_account(aid, *, recover_workspace=False):
             text = str(exc).lower()
             if 'confidential' in text or 'cvm' in text:
                 state, message = 'unsupported', '当前协议不支持此工作区认证类型；请使用上游支持的授权流程'
+            elif text.startswith('noise websocket connection failed'):
+                state = 'unavailable'
+                if 'timeout' in text:
+                    message, error_code = '实时服务连接超时，请检查当前出口', 'realtime_timeout'
+                elif 'ssl' in text:
+                    message, error_code = '实时服务 TLS 握手失败，请检查证书与网络', 'realtime_tls'
+                elif 'connectionreset' in text:
+                    message, error_code = '实时服务连接被重置，请检查当前出口', 'realtime_reset'
+                else:
+                    message, error_code = '实时服务连接未完成，请检查当前出口及服务状态', 'realtime_failed'
             elif 'workspace' in text or 'not running' in text:
                 state, message = 'workspace_required', '工作区未分配或未运行，请在官网确认授权及工作区状态'
             else:
@@ -180,7 +192,7 @@ def verify_account(aid, *, recover_workspace=False):
             workspace['wake_requested'] = getattr(client, 'wake_requested', False)
             workspace['error_code'] = error_code
             stages = {'session': '读取会话', 'wake': '唤醒工作区', 'workspace_wait': '等待工作区就绪',
-                      'token': '获取协议授权', 'noise': '建立加密连接', 'subscription': '验证会话订阅'}
+                      'token': '获取协议授权', 'websocket': '连接实时服务', 'noise': '建立加密连接', 'subscription': '验证会话订阅'}
             if state != 'valid':
                 message = stages.get(workspace['verification_stage'], '验证') + '：' + message
         if not save_validation(aid, state, message, workspace, version=version):

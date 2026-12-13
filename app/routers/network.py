@@ -32,7 +32,26 @@ class ProxyPatch(BaseModel):
 @router.get('/proxies')
 def list_proxies(request: Request):
     require_admin(request)
-    return {'ok': True, 'items': proxies.list_proxies()}
+    with NETWORK_LOCK:
+        route = proxies.default_route()
+        items = proxies.list_proxies()
+        for item in items:
+            if item['id'] == route['proxy_id']:
+                item['account_count'] += route['inheriting']
+        return {'ok': True, 'items': items, 'default_route': route}
+
+
+class DefaultRoute(BaseModel):
+    proxy_id: str | None = Field(..., min_length=1, max_length=128)
+
+
+@router.put('/proxies/default')
+def set_default_route(body: DefaultRoute, request: Request):
+    actor = require_admin(request)
+    with NETWORK_LOCK:
+        affected = proxies.set_default(body.proxy_id)
+        audit(actor, 'proxy.default', body.proxy_id, affected=affected)
+    return {'ok': True, 'affected': affected, 'proxy_id': body.proxy_id}
 
 
 @router.post('/proxies')

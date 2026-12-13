@@ -406,3 +406,139 @@ def test_quota_job_preserves_account_validity(runtime, monkeypatch, scenario):
         assert result['credits'] == 0
         assert store.get_public(aid)['quota'] == result['quota']
     assert not service.scheduler.account_active(aid)
+
+
+def test_default_route_priority_atomic_switch_and_reset(runtime, monkeypatch):
+    c, scheduler, _ = runtime
+    path = '/api/proxies/default'
+    default = proxies.create('default', {'server': 'http://default.invalid:8000', 'password': 'hidden-secret'})
+    own = proxies.create('own', {'server': 'http://own.invalid:8001'})
+    a = imported(c, 'route-a')['items'][0]['id']
+    b = imported(c, 'route-b', proxy_id=own)['items'][0]['id']
+    before = store.get(a)['credential_version']
+    assert store.get_public(a)['proxy_source'] == 'direct'
+    assert c.put(path, json={}).status_code == 422
+    assert c.put(path, json={'proxy_id': 'missing'}).status_code == 400
+    closed = []
+    monkeypatch.setattr(protocol_pool, 'drop_worker', closed.append)
+    with scheduler.maintenance([a]):
+        assert c.put(path, json={'proxy_id': default}).status_code == 409
+    assert proxies.default_route()['proxy_id'] is None and not closed
+    with scheduler.maintenance([b]):
+        assert c.put(path, json={'proxy_id': default}).json()['affected'] == 1
+    assert closed == [a]
+    assert c.put(path, json={'proxy_id': default}).json()['affected'] == 0
+    assert store.get(a)['credential_version'] == before + 1
+    assert not security.save_validation(a, 'valid', '', version=before)
+    assert store.get(a)['auth_state'] == 'pending'
+    assert store.get(b)['auth_state'] == 'valid'
+    assert service._account_proxy({'id': b})['server'] == 'http://own.invalid:8001'
+    assert store.get_public(b)['proxy_source'] == 'account'
+    assert store.get_public(a)['proxy_id'] is None
+    assert store.get_public(a)['effective_proxy_id'] == default
+    assert c.post(f'/api/accounts/{a}/check').json()['ok']
+    assert Probe.calls[-1][1] == service._account_proxy({'id': a})
+    new = imported(c, 'route-new')['items'][0]['id']
+    assert Probe.calls[-1][1]['password'] == 'hidden-secret'
+    assert 'hidden-secret' not in c.get('/api/accounts').text
+    init_db()
+    assert store.get_public(new)['proxy_source'] == 'global'
+    route = c.get('/api/proxies').json()
+    assert route['default_route'] == {'proxy_id': default, 'inheriting': 2}
+    assert next(p for p in route['items'] if p['id'] == default)['account_count'] == 2
+    with get_db() as conn:
+        assert json.loads(conn.execute("SELECT value FROM app_settings WHERE key='global_egress_proxy_id'").fetchone()[0]) == default
+    assert c.post('/api/accounts/network', json={'ids': [b], 'proxy_id': None}).status_code == 200
+    assert store.get_proxy(b) == store.get_proxy(a)
+    assert c.put(path, json={'proxy_id': None}).json()['affected'] == 3
+    assert store.get_proxy(b) is None
+    assert c.delete(f'/api/proxies/{default}').status_code == 200
+    c.post('/api/logout')
+    assert c.put(path, json={'proxy_id': own}).status_code == 401
+
+
+def test_shared_default_lifecycle_and_no_failover(runtime):
+    c, scheduler, _ = runtime
+    pid = proxies.create('default', {'server': 'http://default.invalid:8000'})
+    other = proxies.create('own', {'server': 'http://own.invalid:8001'})
+    assert c.put('/api/proxies/default', json={'proxy_id': pid}).status_code == 200
+    assert c.delete(f'/api/proxies/{pid}').status_code == 409
+    a = imported(c, 'global-a')['items'][0]['id']
+    b = imported(c, 'global-b')['items'][0]['id']
+    d = imported(c, 'private', proxy_id=other)['items'][0]['id']
+    with scheduler.maintenance([a]):
+        assert c.patch(f'/api/proxies/{pid}', json={'enabled': False}).status_code == 409
+    Probe.failure = MuseGenerationError('Noise WebSocket connection failed (TimeoutError)')
+    result = c.post(f'/api/accounts/{a}/check').json()
+    assert result['error_code'] == 'realtime_timeout'
+    assert store.get(b)['auth_state'] == 'valid'
+    Probe.failure = None
+    service._note_account_failure(a, MuseProxyError('offline'))
+    assert store.get(b)['auth_state'] == 'proxy_error'
+    assert store.get(d)['auth_state'] == 'valid'
+    with pytest.raises(MuseProxyError):
+        store.get_proxy(b)
+    assert not store.has_waitable_accounts(exclude_ids={d})
+    assert c.post(f'/api/accounts/{b}/check').json()['ok']
+    assert proxies.get_public(pid)['health'] == 'healthy'
+    assert c.patch(f'/api/proxies/{pid}', json={'enabled': False}).status_code == 200
+    assert store.get(b)['auth_state'] == 'pending'
+    with pytest.raises(MuseProxyError):
+        store.get_proxy(a, allow_failed=True)
+    assert c.patch(f'/api/proxies/{pid}', json={'enabled': True}).status_code == 200
+    proxies.mark_failed(other)
+    with pytest.raises(MuseProxyError):
+        store.get_proxy(d)
+    assert store.get_proxy(b)['server'] == 'http://default.invalid:8000'
+
+
+def test_network_probe_separates_hosts_and_never_sends_account_data(runtime, monkeypatch):
+    import requests
+    import websockets
+    c, _, _ = runtime
+    pid = proxies.create('default', {'server': 'http://default.invalid:8000'})
+    calls = []
+    def probe(session, url, **opts):
+        assert session.trust_env is False and not session.cookies
+        assert opts['proxies']['https'] == 'http://default.invalid:8000'
+        assert not opts['allow_redirects'] and 'cookies' not in opts and 'headers' not in opts
+        calls.append(url)
+        if len(calls) == 2:
+            raise requests.Timeout('private-value')
+        response = requests.Response()
+        response.status_code = 200 if len(calls) % 2 else 404
+        response._content_consumed = True
+        return response
+    monkeypatch.setattr(requests.Session, 'get', probe)
+    websocket_calls = []
+    class Socket:
+        def __init__(self, url, **options):
+            websocket_calls.append((url, options['proxy']))
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+    monkeypatch.setattr(websockets, 'connect', Socket)
+    result = c.post(f'/api/proxies/{pid}/check').json()
+    assert calls == ['https://muse.ai/', 'https://hatch.metaaivm.com/']
+    assert not result['ok'] and result['stages']['site']['ok']
+    assert not result['stages']['realtime']['ok'] and 'private-value' not in str(result)
+    assert proxies.get_public(pid)['health'] == 'unknown'
+    result = c.post(f'/api/proxies/{pid}/check').json()
+    assert result['ok'] and result['stages']['websocket']['upgraded']
+    assert websocket_calls[0][0] == 'wss://hatch.metaaivm.com/'
+    assert websocket_calls[0][1].startswith('http://127.0.0.1:')
+
+    async def denied(relay_url):
+        return 401
+    monkeypatch.setattr(proxies, '_check_websocket', denied)
+    result = c.post(f'/api/proxies/{pid}/check').json()
+    assert result['ok'] and not result['stages']['websocket']['ok']
+    assert '升级未验证' in result['message']
+
+    async def down(relay_url):
+        return 503
+    monkeypatch.setattr(proxies, '_check_websocket', down)
+    result = c.post(f'/api/proxies/{pid}/check').json()
+    assert not result['ok'] and '503' in result['error']
+    assert proxies.get_public(pid)['health'] == 'unknown'

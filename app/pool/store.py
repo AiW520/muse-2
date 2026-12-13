@@ -104,7 +104,7 @@ def _fp_obj(raw: str | None) -> Any:
         return raw
 
 
-def _row_to_public(row: dict[str, Any], *, include_secrets: bool = False) -> dict[str, Any]:
+def _row_to_public(row: dict[str, Any], *, include_secrets: bool = False, proxy_cache=None) -> dict[str, Any]:
     secrets = _decrypt_row_secrets(row) if (include_secrets or True) else {}
     # always need cookie_count; decrypt briefly
     if not secrets:
@@ -124,15 +124,14 @@ def _row_to_public(row: dict[str, Any], *, include_secrets: bool = False) -> dic
         status = "invalid"
     else:
         status = "unknown"
-    proxy = None
-    if row.get("proxy_id"):
-        from app.proxies import get_public
-        proxy = get_public(row["proxy_id"])
-    if not proxy and row.get("proxy_json"):
-        try:
-            proxy = json.loads(row["proxy_json"])
-        except json.JSONDecodeError:
-            proxy = None
+    from app import proxies
+    pid = proxies.effective_id(row)
+    proxy_source = 'account' if row.get('proxy_id') else 'global' if pid else 'direct'
+    if proxy_cache is None:
+        proxy_cache = {}
+    if pid and pid not in proxy_cache:
+        proxy_cache[pid] = proxies.get_public(pid)
+    proxy = proxy_cache.get(pid)
     quota = None
     if row.get("quota_cache"):
         try:
@@ -187,6 +186,8 @@ def _row_to_public(row: dict[str, Any], *, include_secrets: bool = False) -> dic
         "fingerprint_readonly": True,
         "signup_item_id": row.get("signup_item_id"),
         "proxy_id": row.get("proxy_id"),
+        "proxy_source": proxy_source,
+        "effective_proxy_id": pid,
         "auth_type": row.get("auth_type") or "cookie",
         "auth_state": row.get("auth_state") or "pending",
         "auth_error": row.get("auth_error"),
@@ -218,11 +219,14 @@ def list_raw() -> list[dict[str, Any]]:
         rows = conn.execute(
             "SELECT * FROM pool_accounts ORDER BY created_at DESC"
         ).fetchall()
-    return [dict(r) for r in rows]
+        from app.proxies import default_id
+        default = default_id(conn)
+    return [dict(r, _default_proxy_id=default) for r in rows]
 
 
 def list_public(*, status: str = "all", q: str = "") -> list[dict[str, Any]]:
-    items = [_row_to_public(r) for r in list_raw()]
+    proxy_cache = {}
+    items = [_row_to_public(r, proxy_cache=proxy_cache) for r in list_raw()]
     st = (status or "all").lower()
     if st and st != "all":
         items = [a for a in items if a.get("status") == st]
@@ -310,15 +314,23 @@ def get_password(aid: str) -> str:
 
 
 def get_proxy(aid: str, *, allow_failed=False) -> dict | None:
-    row = get(aid) or {}
-    if row.get('proxy_id'):
-        from app.proxies import get_config
-        return get_config(row['proxy_id'], allow_failed=allow_failed)
-    if row.get('proxy_json'):
-        # The migration must complete before use. Never silently ignore legacy credentials.
-        from app.muse_engine.engine import MuseProxyError
-        raise MuseProxyError('账号代理尚未迁移，禁止直连')
-    return None
+    from app import proxies
+    pid = proxies.effective_id(get(aid) or {})
+    return proxies.get_config(pid, allow_failed=allow_failed) if pid else None
+
+
+def _route_available(row, cache):
+    from app.proxies import effective_id, get_config
+    from app.muse_engine.engine import MuseProxyError
+    try:
+        pid = effective_id(row)
+        if pid and pid not in cache:
+            cache[pid] = False
+            get_config(pid)
+            cache[pid] = True
+        return not pid or cache[pid]
+    except MuseProxyError:
+        return False
 
 
 def get_cookies(aid: str) -> tuple[dict[str, str], dict[str, Any]]:
@@ -676,15 +688,13 @@ def pick_account(
     now = _now_ts()
     day = _today()
 
+    routes = {}
+
     def _usable(r: dict[str, Any]) -> bool:
         if r.get("auth_state") != "valid":
             return False
-        if r.get("proxy_id"):
-            from app.proxies import get_config
-            try:
-                get_config(r["proxy_id"])
-            except Exception:
-                return False
+        if not _route_available(r, routes):
+            return False
         if not r.get("enabled", 1):
             return False
         if r.get("assigned") == 0 or r.get("ok") in (False, 0):
@@ -736,15 +746,12 @@ def pick_account(
 def has_waitable_accounts(*, exclude_ids: set[str], daily_quota: int = 0) -> bool:
     """Accounts that may become usable after an interval/cooldown elapses."""
     day = _today()
+    routes = {}
     for row in list_raw():
         if row.get("auth_state") != "valid":
             continue
-        if row.get('proxy_id'):
-            from app.proxies import get_config
-            try:
-                get_config(row['proxy_id'])
-            except Exception:
-                continue
+        if not _route_available(row, routes):
+            continue
         if row["id"] in exclude_ids or not row.get("enabled") or row.get("ok") in (False, 0):
             continue
         if row.get("assigned") == 0 or not row.get("cookie_enc"):

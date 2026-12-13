@@ -21,11 +21,12 @@ def test_no_cross_stage_or_insufficient_accounts():
     assert plan(50, profile(20), IDLE, accounts(50), [])['can_apply']
 
 
-@pytest.mark.parametrize('problem', ['authorization', 'proxy', 'cooldown', 'busy', 'coordination'])
+@pytest.mark.parametrize('problem', ['authorization', 'proxy', 'global_proxy', 'cooldown', 'busy', 'coordination'])
 def test_unready_stage_never_passes_preflight(problem):
     rows, state = accounts(20), dict(IDLE)
     if problem == 'authorization': rows[0]['auth_state'] = 'pending'
     if problem == 'proxy': rows[0]['proxy_id'] = 'missing'
+    if problem == 'global_proxy': rows[0]['effective_proxy_id'] = 'missing'
     if problem == 'cooldown': rows[0]['status'] = 'cooling'
     if problem == 'busy': state['running'] = 1
     if problem == 'coordination': state['lease_lost'] = True

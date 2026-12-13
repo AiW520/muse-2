@@ -39,6 +39,7 @@ def validated_accounts(accounts, proxies):
         if account['id'] in seen:
             continue
         seen.add(account['id'])
+        pid = account.get('effective_proxy_id') or account.get('proxy_id')
         if not account.get('enabled'):
             counts['disabled'] += 1
         elif (account.get('auth_state') != 'valid' or account.get('ok') is not True
@@ -46,9 +47,9 @@ def validated_accounts(accounts, proxies):
             counts['authorization_not_ready'] += 1
         elif account.get('status') == 'cooling':
             counts['cooling'] += 1
-        elif account.get('proxy_id') and (
-            not networks.get(account['proxy_id'], {}).get('enabled')
-            or networks.get(account['proxy_id'], {}).get('health') != 'healthy'
+        elif pid and (
+            not networks.get(pid, {}).get('enabled')
+            or networks.get(pid, {}).get('health') != 'healthy'
         ):
             counts['proxy_not_verified'] += 1
         else:
