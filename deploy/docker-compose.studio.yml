@@ -1,0 +1,5 @@
+services:
+  gateway:
+    image: muse-gateway:27c6715
+    ports: !override
+      - "127.0.0.1:18093:8090"

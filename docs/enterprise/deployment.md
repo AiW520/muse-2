@@ -39,6 +39,19 @@ curl -f http://127.0.0.1:8090/readyz
 - `/healthz` 检查进程；`/readyz` 检查数据库版本、Redis 可用性和调度是否接受任务，异常返回 503。
 - 对外使用 HTTPS 反向代理，样例 `deploy/nginx.conf.example` 关闭 SSE 缓冲；正确设置 PUBLIC_BASE。
 
+### 同机 MUSE Studio 测试接入
+
+当 Studio 与此网关运行在同一台测试机时，可用 `deploy/docker-compose.studio.yml` 固定已验证的网关镜像，并通过 `deploy/env.studio.example` 将网关限制绑定到回环端口。保留现有 `.env.deployment` 中的数据库和管理员配置，另存一份 `deploy/.env.studio`，不要覆盖现场密钥。
+
+```sh
+docker build -t muse-gateway:27c6715 .
+docker compose -p muse-enterprise-test -f docker-compose.yml \
+  -f deploy/docker-compose.studio.yml --env-file .env.deployment \
+  --env-file deploy/.env.studio up -d --no-build --no-deps gateway
+```
+
+此模式让 Studio 容器通过宿主机回环地址访问网关，不会对局域网暴露网关管理端口。迁移前备份 PostgreSQL，检查 `/readyz`。即使网关就绪，号池也可能没有可生成的已授权账号。
+
 **验证边界：** 2026-12-09 已在 Debian 测试机完成实际镜像构建、独立 Compose 部署、管理员登录、Key 鉴权/禁用/模型限制、网关容器重建后的 Key 持久化验证。PostgreSQL 和 Redis 使用真实容器。此前本机的镜像仓库超时不再阻塞测试机部署。部署记录及剩余限制见 [测试机验收记录](test-deployment-20261209.md)；未导入真实 Muse 账号，不能据此确认真实上游生成或生产容量。
 
 ## SQLite → PostgreSQL
